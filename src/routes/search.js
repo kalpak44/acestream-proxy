@@ -5,6 +5,7 @@ const {searchChannels, buildStreamUrl, SEARCH_CATEGORIES} = require('../services
 const settings = require('../services/settings');
 const playlistsSvc = require('../services/playlists');
 const {rebuild} = require('../services/playlistBuilder');
+const xmltv = require('../services/xmltv');
 const {renderSearch} = require('../views');
 
 const router = express.Router();
@@ -114,6 +115,7 @@ router.post('/search/add-channel', async (req, res) => {
     try {
         await playlistsSvc.addChannel(playlistId, {name, infohash, icon, categoryId, bitrate});
         try { await rebuild(playlistId); } catch (e) { logger.warn(`Rebuild after add-from-search failed: ${e.message}`); }
+        xmltv.scheduleRefresh();
         logger.info(`Channel "${name}" added to ${playlistId}/${categoryId} from search by "${req.session.user}".`);
         return res.redirect(backWith({flash: `added:${playlistId}`}));
     } catch (err) {
@@ -151,7 +153,10 @@ router.post('/search/add-channels', async (req, res) => {
     }
     try {
         const result = await playlistsSvc.addChannels(playlistId, {channels, categoryId});
-        if (result.added > 0) await rebuild(playlistId);
+        if (result.added > 0) {
+            await rebuild(playlistId);
+            xmltv.scheduleRefresh();
+        }
         logger.info(`Added ${result.added} channel(s) to ${playlistId}/${categoryId} from search by "${req.session.user}"; skipped ${result.skipped} duplicates.`);
         return res.redirect(backWith({flash: `bulk-added:${result.added}:${result.skipped}`}));
     } catch (err) {

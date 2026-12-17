@@ -38,6 +38,7 @@ function effective() {
         streamBaseHls: (c.streamBaseHls || '').trim() || '',
         publicBaseUrl: ((c.publicBaseUrl || '').trim() || config.PUBLIC_BASE_URL || '').replace(/\/+$/, ''),
         pageSize: Number.isInteger(c.pageSize) ? c.pageSize : config.PAGE_SIZE,
+        xmltvUrls: Array.isArray(c.xmltvUrls) ? c.xmltvUrls : [],
     };
 }
 
@@ -49,6 +50,7 @@ function raw() {
         streamBaseHls: c.streamBaseHls || '',
         publicBaseUrl: c.publicBaseUrl || '',
         pageSize: Number.isInteger(c.pageSize) ? c.pageSize : '',
+        xmltvUrls: Array.isArray(c.xmltvUrls) ? c.xmltvUrls.join('\n') : '',
     };
 }
 
@@ -89,6 +91,12 @@ async function update(patch = {}) {
             } else {
                 next.pageSize = asInt;
             }
+        }
+        if (patch.xmltvUrls !== undefined) {
+            const urls = String(patch.xmltvUrls || '').split(/\s+/).map((u) => u.trim()).filter(Boolean);
+            const bad = urls.find((u) => !validateUrl(u));
+            if (bad) throw fail('BAD_URL', `Invalid XMLTV URL: ${bad}`);
+            next.xmltvUrls = [...new Set(urls)];
         }
         await fs.ensureDir(config.DATA_DIR);
         const tmp = fileName() + '.tmp';

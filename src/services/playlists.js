@@ -30,6 +30,8 @@ function withDefaults(p) {
             name: c.name || '',
             infohash: (c.infohash || '').toLowerCase(),
             icon: c.icon || '',
+            // Overrides name matching against the XMLTV guide's channel ids.
+            epgId: c.epgId || '',
             categoryId: c.categoryId || '',
             addedAt: c.addedAt || new Date().toISOString(),
             bitrate: Number(c.bitrate) || 0,
@@ -337,7 +339,7 @@ async function refreshChannelStats(id, channelIndex) {
     });
 }
 
-async function renameChannel(id, channelId, {name}) {
+async function renameChannel(id, channelId, {name, epgId}) {
     return withLock(async () => {
         const data = await readAll();
         const p = data.playlists.find((x) => x.id === id);
@@ -347,6 +349,11 @@ async function renameChannel(id, channelId, {name}) {
         const trimmed = (name || '').trim();
         if (!trimmed) throw fail('BAD_NAME', 'Channel name is required.');
         ch.name = trimmed;
+        if (epgId !== undefined) {
+            const id_ = String(epgId || '').trim();
+            if (id_.length > 200) throw fail('BAD_NAME', 'EPG ID is too long.');
+            ch.epgId = id_;
+        }
         await writeAll(data);
         return ch;
     });

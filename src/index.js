@@ -12,6 +12,7 @@ const app = require('./app');
 const settings = require('./services/settings');
 const playlists = require('./services/playlists');
 const {rebuild} = require('./services/playlistBuilder');
+const xmltv = require('./services/xmltv');
 
 async function rebuildPlaylistsAtStartup() {
     const all = await playlists.list();
@@ -41,6 +42,8 @@ async function start() {
     app.listen(PORT, '0.0.0.0', () => {
         logger.info(`Server listening on port ${PORT}`);
     });
+    // Each refresh rewrites every playlist's EPG with the new guide.
+    xmltv.start({rebuildAll: rebuildPlaylistsAtStartup});
 }
 
 start();

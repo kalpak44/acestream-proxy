@@ -1,6 +1,7 @@
 const fs = require('fs-extra');
 const path = require('node:path');
 const config = require('../config');
+const xmltv = require('./xmltv');
 
 function epgFilePath(id) {
     return path.join(config.DATA_DIR, 'playlists', `${id}.xml`);
@@ -31,11 +32,23 @@ function renderEpg(channels, epgIndex = new Map()) {
     const programmes = [];
     for (const ch of channels) {
         const data = epgIndex.get(ch.infohash);
-        const icon = ch.icon || (data && data.icons && data.icons[0] && data.icons[0].url) || '';
+        const guide = xmltv.lookup(ch.infohash);
+        const icon = ch.icon || (guide && guide.icon) || (data && data.icons && data.icons[0] && data.icons[0].url) || '';
         lines.push(`  <channel id="${escapeXml(ch.infohash)}">`);
         lines.push(`    <display-name>${escapeXml(ch.name)}</display-name>`);
         if (icon) lines.push(`    <icon src="${escapeXml(icon)}"/>`);
         lines.push('  </channel>');
+        // A matched XMLTV guide replaces the engine's own schedule, which is usually empty.
+        if (guide) {
+            for (const p of guide.programmes) {
+                programmes.push(`  <programme start="${escapeXml(p.start)}" stop="${escapeXml(p.stop)}" channel="${escapeXml(ch.infohash)}">`);
+                programmes.push(`    <title>${escapeXml(p.title)}</title>`);
+                if (p.desc) programmes.push(`    <desc>${escapeXml(p.desc)}</desc>`);
+                if (p.category) programmes.push(`    <category>${escapeXml(p.category)}</category>`);
+                programmes.push('  </programme>');
+            }
+            continue;
+        }
         for (const entry of (data && data.epg || [])) {
             if (!entry.start || !entry.stop || !entry.name) continue;
             programmes.push(`  <programme start="${toXmltvTime(entry.start)}" stop="${toXmltvTime(entry.stop)}" channel="${escapeXml(ch.infohash)}">`);

@@ -4,6 +4,7 @@ const {requireAuth} = require('../services/auth');
 const settings = require('../services/settings');
 const playlistsSvc = require('../services/playlists');
 const {rebuild} = require('../services/playlistBuilder');
+const xmltv = require('../services/xmltv');
 const {renderSettings} = require('../views');
 
 const router = express.Router();
@@ -15,15 +16,19 @@ router.get('/settings', (req, res) => {
         raw: settings.raw(),
         effective: settings.effective(),
         defaults: settings.envDefaults(),
+        guide: xmltv.status(),
         flash: req.query.flash,
         error: req.query.error,
     }));
 });
 
 router.post('/settings', async (req, res) => {
-    const {engineSearchUrl, streamBaseTs, streamBaseHls, publicBaseUrl, pageSize} = req.body || {};
+    const {engineSearchUrl, streamBaseTs, streamBaseHls, publicBaseUrl, pageSize, xmltvUrls} = req.body || {};
     try {
-        await settings.update({engineSearchUrl, streamBaseTs, streamBaseHls, publicBaseUrl, pageSize});
+        const before = settings.effective().xmltvUrls.join('\n');
+        await settings.update({engineSearchUrl, streamBaseTs, streamBaseHls, publicBaseUrl, pageSize, xmltvUrls});
+        // Downloading a guide can take minutes, so it runs after the redirect.
+        if (settings.effective().xmltvUrls.join('\n') !== before) xmltv.refresh().catch(() => {});
         logger.info(`Settings updated by "${req.session.user}".`);
         const all = await playlistsSvc.list();
         let rebuilt = 0;
@@ -44,6 +49,12 @@ router.post('/settings', async (req, res) => {
         logger.error(`Settings update failed: ${err.message}`);
         res.redirect('/settings?error=' + encodeURIComponent('Failed to save settings.'));
     }
+});
+
+router.post('/settings/epg-refresh', (req, res) => {
+    xmltv.refresh().catch(() => {});
+    logger.info(`XMLTV refresh requested by "${req.session.user}".`);
+    res.redirect('/settings?flash=epg-refreshing');
 });
 
 module.exports = router;

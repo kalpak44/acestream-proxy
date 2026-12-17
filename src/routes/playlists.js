@@ -5,6 +5,7 @@ const {requireAuth} = require('../services/auth');
 const playlistsSvc = require('../services/playlists');
 const {playlistFilePath, removePlaylistFile, rebuild} = require('../services/playlistBuilder');
 const {fetchEpgIndex} = require('../services/acestream');
+const xmltv = require('../services/xmltv');
 const {renderPlaylists, renderPlaylistDetail} = require('../views');
 
 const router = express.Router();
@@ -29,6 +30,7 @@ function redirectDetailWithFlash(res, id, key) {
 async function fireRebuild(id, actor) {
     try {
         await rebuild(id);
+        xmltv.scheduleRefresh();
     } catch (err) {
         logger.error(`Rebuild after change by "${actor}" for ${id} failed: ${err.message}`);
     }
@@ -104,6 +106,8 @@ router.get('/playlists/:id', async (req, res) => {
         baseUrl: baseUrl(req),
         lastBuiltAt,
         fileBytes,
+        guideFor: xmltv.lookup,
+        guideConfigured: xmltv.status().configured,
         flash: req.query.flash,
         error: req.query.error,
     }));
@@ -186,7 +190,10 @@ router.post('/playlists/:id/channels', async (req, res) => {
 router.post('/playlists/:id/channels/:channelId/update', async (req, res) => {
     const {id, channelId} = req.params;
     try {
-        await playlistsSvc.renameChannel(id, channelId, {name: req.body && req.body.name});
+        await playlistsSvc.renameChannel(id, channelId, {
+            name: req.body && req.body.name,
+            epgId: req.body && req.body.epgId,
+        });
         await fireRebuild(id, req.session.user);
         redirectDetailWithFlash(res, id, 'channel-updated');
     } catch (err) {

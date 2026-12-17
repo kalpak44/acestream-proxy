@@ -539,7 +539,16 @@ function availabilityDot(avail) {
     return 'var(--danger)';
 }
 
-function renderPlaylistDetail({user, playlist, baseUrl, lastBuiltAt, fileBytes, flash, error} = {}) {
+function guideBadge(guide, configured) {
+    if (guide) {
+        const count = guide.programmes.length;
+        return `<span class="badge badge-ok" title="XMLTV channel ${escapeHtml(guide.xmltvId)}"><span class="dot"></span><span class="truncate" style="max-width:14rem">Guide · ${escapeHtml(guide.displayName)} · ${count}</span></span>`;
+    }
+    if (configured) return `<span class="badge" title="No XMLTV channel matched this name or EPG ID"><span class="dot"></span>No guide</span>`;
+    return '';
+}
+
+function renderPlaylistDetail({user, playlist, baseUrl, lastBuiltAt, fileBytes, guideFor = () => null, guideConfigured = false, flash, error} = {}) {
     const idAttr = escapeHtml(playlist.id);
     const playlistUrl = `${baseUrl}/${playlist.id}/playlist.m3u8`;
     const epgUrl = `${baseUrl}/iptv/epg.xml`;
@@ -579,13 +588,19 @@ function renderPlaylistDetail({user, playlist, baseUrl, lastBuiltAt, fileBytes, 
             const catName = categoriesById.get(cid)?.name || '(unknown)';
             const rows = list.map((ch) => {
                 const bitrateText = ch.bitrate ? formatBitrate(ch.bitrate) : '—';
+                const guide = guideFor(ch.infohash);
+                const epgPlaceholder = guide && !ch.epgId ? guide.xmltvId : 'EPG ID';
                 return `
 <div class="ch-row">
   <form method="post" action="/playlists/${idAttr}/channels/${escapeHtml(ch.id)}/update" class="inline-form ch-name">
     <input class="input input-sm" name="name" value="${escapeHtml(ch.name)}" required aria-label="Channel name">
+    ${guideConfigured || ch.epgId ? `<input class="input input-sm mono" name="epgId" value="${escapeHtml(ch.epgId)}" placeholder="${escapeHtml(epgPlaceholder)}" aria-label="XMLTV channel ID" title="XMLTV channel ID. Leave empty to match by name." autocapitalize="none" spellcheck="false">` : ''}
     <button class="btn btn-secondary btn-sm">Save</button>
   </form>
-  <span class="mono tiny muted truncate ch-hash" title="${escapeHtml(ch.infohash)}">${escapeHtml(ch.infohash)}</span>
+  <div class="ch-info ch-hash">
+    <span class="mono tiny muted truncate" title="${escapeHtml(ch.infohash)}">${escapeHtml(ch.infohash)}</span>
+    ${guideBadge(guide, guideConfigured) ? `<span>${guideBadge(guide, guideConfigured)}</span>` : ''}
+  </div>
   <span class="ch-meta" title="Added ${escapeHtml(ch.addedAt)}"><span class="dot" style="background:${availabilityDot(ch.availability)}"></span>${escapeHtml(bitrateText)}</span>
   <form method="post" action="/playlists/${idAttr}/channels/${escapeHtml(ch.id)}/delete" style="justify-self:end">
     <button class="btn btn-danger btn-sm btn-icon" title="Remove channel" aria-label="Remove channel">${icons.trash}</button>
@@ -692,7 +707,25 @@ ${header({user, active: '/playlists'})}
     });
 }
 
-function renderSettings({user, raw, effective, defaults, flash, error} = {}) {
+function guideStatus(guide) {
+    if (!guide || !guide.configured) return '';
+    const head = guide.refreshing
+        ? 'Refreshing now…'
+        : guide.refreshedAt ? `Last refreshed ${escapeHtml(guide.refreshedAt)}` : 'Not refreshed yet';
+    const rows = (guide.sources || []).map((s) => `
+<div class="source">
+  <span class="mono tiny truncate" title="${escapeHtml(s.url)}">${escapeHtml(s.url)}</span>
+  ${s.ok
+        ? `<span class="small muted">${s.matched} of ${s.channels} guide channels matched · ${s.programmes} programmes${s.errors ? ` · ${s.errors} malformed entries skipped` : ''}</span>`
+        : `<span class="small" style="color:var(--danger)">Failed: ${escapeHtml(s.error)}</span>`}
+</div>`).join('');
+    return `<div class="stack-sm">
+  <span class="tiny faint">${head}</span>
+  ${rows}
+</div>`;
+}
+
+function renderSettings({user, raw, effective, defaults, guide, flash, error} = {}) {
     function field({name, label, help, value, placeholder, type = 'text', pattern}) {
         const patternAttr = pattern ? ` pattern="${escapeHtml(pattern)}"` : '';
         const typeAttr = type === 'number' ? ' inputmode="numeric"' : '';
@@ -711,6 +744,7 @@ function renderSettings({user, raw, effective, defaults, flash, error} = {}) {
 ${header({user, active: '/settings'})}
 <main class="page page-narrow stack">
   ${flash === 'saved' ? alertBlock('ok', 'Settings saved.') : ''}
+  ${flash === 'epg-refreshing' ? alertBlock('info', 'Guide refresh started. Large guides take a minute or two; reload this page to see the result.') : ''}
   ${alertBlock('err', escapeHtml(error), 'alert')}
   <section class="page-head">
     <div>
@@ -775,8 +809,24 @@ ${header({user, active: '/settings'})}
     })}
     </section>
 
+    <section class="card stack">
+      <div class="spread">
+        <div>
+          <h2>Programme guide</h2>
+          <p class="small muted" style="margin-top:.25rem">XMLTV files to take programmes from, one URL per line; <code>.gz</code> works too. Channels match by name, or by the EPG ID set on a channel. When two sources match a channel, the one listed first wins. Refreshed every 6 hours.</p>
+        </div>
+        ${guide && guide.configured ? `<button form="epg-refresh-form" class="btn btn-secondary btn-sm">${icons.refresh}<span>Refresh now</span></button>` : ''}
+      </div>
+      <label class="field">
+        <span class="label">XMLTV sources</span>
+        <textarea class="input textarea mono" name="xmltvUrls" rows="3" placeholder="https://example.com/guide.xml.gz" autocapitalize="none" spellcheck="false">${escapeHtml(raw.xmltvUrls)}</textarea>
+      </label>
+      ${guideStatus(guide)}
+    </section>
+
     <div><button class="btn btn-primary">Save settings</button></div>
   </form>
+  <form id="epg-refresh-form" method="post" action="/settings/epg-refresh" hidden></form>
 </main>`,
     });
 }
