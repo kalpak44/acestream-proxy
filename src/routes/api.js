@@ -12,20 +12,17 @@ router.get('/api/engine/status', async (req, res) => {
         const parsed = new URL(s.engineSearchUrl);
         const engineBase = `${parsed.protocol}//${parsed.host}`;
 
-        const [versionRes, statusRes] = await Promise.all([
-            axios.get(`${engineBase}/webui/api/service?method=get_version&format=json`, {timeout: 5000}),
-            axios.get(`${engineBase}/webui/api/service?method=get_status&format=json`, {timeout: 5000}),
+        // /healthz alone decides online; the version is decoration, so its failure is ignored.
+        const [health, engine] = await Promise.allSettled([
+            axios.get(`${engineBase}/healthz`, {timeout: 5000, responseType: 'text'}),
+            axios.get(`${engineBase}/engine`, {timeout: 5000}),
         ]);
+        if (health.status === 'rejected') throw health.reason;
 
-        const versionData = versionRes.data && versionRes.data.result ? versionRes.data.result : versionRes.data || {};
-        const statusData = statusRes.data && statusRes.data.result ? statusRes.data.result : statusRes.data || {};
-
-        return res.json({
-            ok: true,
-            version: versionData.version || versionData.Version || '',
-            platform: versionData.platform || versionData.Platform || '',
-            status: statusData.status || statusData.Status || '',
-        });
+        const version = engine.status === 'fulfilled' && engine.value.data
+            ? String(engine.value.data.version || '')
+            : '';
+        return res.json({ok: true, version});
     } catch (err) {
         return res.json({ok: false, error: err.message});
     }
