@@ -18,5 +18,8 @@
     "express-session": "^1.19.0",
     "fs-extra": "^11.3.3",
     "winston": "^3.19.0"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
