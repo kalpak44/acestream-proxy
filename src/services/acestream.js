@@ -56,13 +56,81 @@ async function searchChannels({query = '', category = '', page = 0, pageSize} = 
     };
 }
 
-async function fetchEpgIndex() {
+// The engine caps page_size at 200 and rejects a page holding more than 200 streams, so
+// the catalogue is read in pages, halving the size when a page is refused as too large.
+const EPG_MAX_GROUPS = 1500;
+const EPG_FIRST_PAGE_SIZE = 200;
+const EPG_MIN_PAGE_SIZE = 25;
+// The engine refuses searches started less than a second apart.
+const EPG_REQUEST_GAP_MS = 1100;
+// Every rebuild and EPG request reads this index, and a burst of identical searches trips
+// the engine's 30-second failure cooldown.
+const EPG_CACHE_MS = 5 * 60 * 1000;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function fetchCatalogue() {
     const s = settings.effective();
-    const response = await axios.get(s.engineSearchUrl, {
-        params: {page: 0, page_size: 1500},
-        timeout: 30000,
-    });
-    const results = (response.data && response.data.result && response.data.result.results) || [];
+    const groups = [];
+    let pageSize = EPG_FIRST_PAGE_SIZE;
+    let total = Infinity;
+    let first = true;
+
+    while (groups.length < Math.min(total, EPG_MAX_GROUPS)) {
+        if (!first) await sleep(EPG_REQUEST_GAP_MS);
+        first = false;
+        // Pages are addressed by index, so a smaller size only ever halves a larger one.
+        const page = groups.length / pageSize;
+        let response;
+        try {
+            response = await axios.get(s.engineSearchUrl, {
+                params: {page, page_size: pageSize},
+                timeout: 15000,
+            });
+        } catch (err) {
+            const status = err.response && err.response.status;
+            if ((status === 400 || status === 502) && pageSize / 2 >= EPG_MIN_PAGE_SIZE) {
+                pageSize /= 2;
+                continue;
+            }
+            // Rate limiting or an outage midway still leaves a usable partial index.
+            if (groups.length > 0) break;
+            throw err;
+        }
+        const result = (response.data && response.data.result) || {};
+        const results = result.results || [];
+        if (Number.isFinite(result.total)) total = result.total;
+        groups.push(...results);
+        if (results.length < pageSize) break;
+    }
+    return groups.slice(0, EPG_MAX_GROUPS);
+}
+
+let epgCache = null;
+let epgInFlight = null;
+
+async function fetchEpgIndex({fresh = false} = {}) {
+    if (!fresh && epgCache && Date.now() - epgCache.at < EPG_CACHE_MS) return epgCache.index;
+    // Concurrent callers share one fetch rather than each paging the catalogue.
+    if (!epgInFlight) {
+        epgInFlight = fetchCatalogue()
+            .then((results) => {
+                const index = buildEpgIndex(results);
+                epgCache = {at: Date.now(), index};
+                return index;
+            })
+            .finally(() => { epgInFlight = null; });
+    }
+    try {
+        return await epgInFlight;
+    } catch (err) {
+        // A stale index beats an empty EPG while the engine is briefly unreachable.
+        if (epgCache && !fresh) return epgCache.index;
+        throw err;
+    }
+}
+
+function buildEpgIndex(results) {
     const index = new Map();
     for (const r of results) {
         for (const item of (r.items || [])) {

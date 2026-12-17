@@ -199,7 +199,7 @@ router.post('/playlists/:id/channels/:channelId/update', async (req, res) => {
 router.post('/playlists/:id/refresh-availability', async (req, res) => {
     const {id} = req.params;
     try {
-        const channelIndex = await fetchEpgIndex();
+        const channelIndex = await fetchEpgIndex({fresh: true});
         const result = await playlistsSvc.refreshChannelStats(id, channelIndex);
         logger.info(`Availability refreshed for playlist ${id} by "${req.session.user}": ${result.updated} channels updated.`);
         await fireRebuild(id, req.session.user);
