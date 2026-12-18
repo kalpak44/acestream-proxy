@@ -64,11 +64,23 @@ router.get('/search', async (req, res) => {
     try {
         const {total, time, results} = await searchChannels({query, category, page, pageSize});
         const flavors = [{kind: 'ts', label: 'TS'}, {kind: 'hls', label: 'HLS'}];
+        // While adding to a category, streams it already holds are only noise.
+        const present = new Set(target
+            ? allPlaylists.find((p) => p.id === target.playlistId).channels
+                .filter((ch) => ch.categoryId === target.categoryId)
+                .map((ch) => ch.infohash)
+            : []);
+        let hidden = 0;
         const enriched = results.map((r) => ({
             name: r.name || '',
             icons: r.icons || [],
             items: (r.items || [])
                 .filter((it) => it.disabled !== true)
+                .filter((it) => {
+                    const dup = present.has(String(it.infohash || '').toLowerCase());
+                    if (dup) hidden += 1;
+                    return !dup;
+                })
                 .map((it) => ({
                     ...it,
                     streams: flavors.map((f) => ({...f, url: buildStreamUrl(it.infohash, {kind: f.kind})})),
@@ -79,6 +91,7 @@ router.get('/search', async (req, res) => {
             results: enriched,
             total,
             time,
+            hidden,
         }));
     } catch (err) {
         logger.error(`AceStream search failed: ${err.message}`);

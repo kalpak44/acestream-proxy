@@ -627,7 +627,7 @@ function playerDialog() {
 </script>`;
 }
 
-function renderSearch({user, form, target = null, categories, pageSizeOptions, results, total, time, error, flash, playlists = []} = {}) {
+function renderSearch({user, form, target = null, categories, pageSizeOptions, results, total, time, hidden = 0, error, flash, playlists = []} = {}) {
     const categoryOptions = [
         `<option value="">All categories</option>`,
         ...categories.map((c) => `<option value="${escapeHtml(c.key)}"${form.category === c.key ? ' selected' : ''}>${escapeHtml(c.label)}</option>`),
@@ -679,18 +679,20 @@ function renderSearch({user, form, target = null, categories, pageSizeOptions, r
     let body;
     if (results === null && !error) {
         body = `<div class="empty">Type a channel name or pick a category to browse.</div>`;
-    } else if (results && results.length === 0) {
+    } else if (results && results.length === 0 && !hidden) {
         body = `<div class="empty">Nothing matches this search.</div>`;
     } else if (results) {
         const cards = results.map((r) => renderResultCard({result: r, targetOptions, hasTargets, hasPinnedTarget, form, bulkEnabled: Boolean(target)})).join('');
         const from = form.page * form.pageSize + 1;
-        const to = Math.min(total, from + results.length - 1);
+        // The engine's page is the unit; hiding streams on it must not shift the range.
+        const to = Math.min(total, (form.page + 1) * form.pageSize);
         const hasNext = (form.page + 1) * form.pageSize < total;
-        const summary = `<span class="small muted">${from}–${to} of ${total}${time ? ` · ${time.toFixed(2)}s` : ''}</span>`;
+        const hiddenNote = hidden && target ? ` · ${plural(hidden, 'stream', 'streams')} already in ${escapeHtml(target.categoryName)} hidden` : '';
+        const summary = `<span class="small muted">${from}–${to} of ${total}${hiddenNote}${time ? ` · ${time.toFixed(2)}s` : ''}</span>`;
         body = `
 <div class="stack">
   ${summary}
-  <div class="list">${cards}</div>
+  ${cards ? `<div class="list">${cards}</div>` : `<div class="empty">Everything on this page is already in ${escapeHtml(target ? target.categoryName : 'the category')}. Try the next page.</div>`}
   <div class="pager">
     ${summary}
     <div class="row">
