@@ -311,7 +311,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width
   background: var(--surface-2); border-radius: var(--radius-sm); padding: 0.25rem 0.25rem 0.25rem 0.65rem;
 }
 .url-row a { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8rem; }
-.url-label { font-size: 0.7rem; font-weight: 650; color: var(--faint); letter-spacing: 0.05em; }
+.url-label { font-size: 0.7rem; font-weight: 650; color: var(--faint); letter-spacing: 0.05em; min-width: 2.2rem; }
 @media (max-width: 720px) {
   .pl-new { min-height: 0; }
 }
@@ -331,7 +331,8 @@ ul.rows, ul.plain { list-style: none; margin: 0; padding: 0; }
 .group.is-removed .group-head .section-title { text-decoration: line-through; }
 .ch-row {
   display: grid; gap: 0.75rem; align-items: center; padding: 0.55rem 0.75rem;
-  grid-template-columns: 36px minmax(0, 1fr) minmax(7rem, 11rem) 5.5rem auto;
+  grid-template-columns: 36px minmax(0, 1fr) minmax(7rem, 11rem) 5.5rem auto auto;
+  column-gap: 0.5rem;
   border-bottom: 1px solid var(--border);
 }
 .ch-row:last-child { border-bottom: 0; }
@@ -349,16 +350,20 @@ ul.rows, ul.plain { list-style: none; margin: 0; padding: 0; }
 .is-removed .ch-logo, .is-removed .ch-main, .is-removed .ch-epg, .is-removed .ch-meta,
 .cat-row.is-removed .input-ghost, .cat-row.is-removed .cat-count { opacity: 0.4; }
 .is-removed .input-ghost { text-decoration: line-through; pointer-events: none; }
+/* Wrapped icons sit on the text baseline unless made flex, which lifts them off the row's centre. */
+[data-remove] .rm-icon { display: inline-flex; }
 [data-remove] .undo-icon, [data-remove][aria-pressed="true"] .rm-icon { display: none; }
 [data-remove][aria-pressed="true"] .undo-icon { display: inline-flex; }
 [data-remove][aria-pressed="true"] { color: var(--text); background: var(--surface-2); }
+.is-removed .ch-play { visibility: hidden; }
 @media (max-width: 720px) {
-  .ch-row { grid-template-columns: 36px minmax(0, 1fr) auto auto; }
+  .ch-row { grid-template-columns: 36px minmax(0, 1fr) auto auto auto; }
   .ch-row { row-gap: 0.35rem; }
   .ch-row .ch-epg { grid-column: 2 / -1; grid-row: 2; }
   .ch-row .ch-epg-none { display: none; }
   .ch-row .ch-meta { grid-column: 3; grid-row: 1; flex-direction: column; gap: 0.15rem; font-size: 0.72rem; }
-  .ch-row [data-remove] { grid-column: 4; grid-row: 1; }
+  .ch-row .ch-play { grid-column: 4; grid-row: 1; }
+  .ch-row [data-remove] { grid-column: 5; grid-row: 1; }
 }
 
 /* --- Playlist detail --- */

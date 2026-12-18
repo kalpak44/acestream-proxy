@@ -820,6 +820,7 @@ function renderPlaylistDetail({user, playlist, baseUrl, lastBuiltAt, fileBytes, 
   </div>
   ${guideConfigured || ch.epgId ? `<input class="input input-sm input-ghost mono ch-epg" data-field="ch:${escapeHtml(ch.id)}:epgId" data-orig="${escapeHtml(ch.epgId)}" value="${escapeHtml(ch.epgId)}" placeholder="${escapeHtml(epgPlaceholder)}" aria-label="XMLTV channel ID" title="XMLTV channel ID. Leave empty to match by name." autocapitalize="none" spellcheck="false">` : '<span class="ch-epg-none"></span>'}
   <span class="ch-meta" title="${pct === null ? 'Availability not measured yet' : `Availability ${pct}%`}"><span class="dot" style="background:${availabilityDot(ch.availability)}"></span>${ch.bitrate ? escapeHtml(formatBitrate(ch.bitrate)) : '—'}</span>
+  <button type="button" class="btn btn-soft btn-sm btn-icon ch-play" data-play="${escapeHtml(ch.infohash)}" data-play-title="${escapeHtml(ch.name)}" title="Play ${escapeHtml(ch.name)}" aria-label="Play ${escapeHtml(ch.name)}">${icons.play}</button>
   ${removeToggle(`ch:${ch.id}`, `channel ${ch.name}`)}
 </div>`;
             }).join('');
@@ -945,6 +946,7 @@ ${header({user, active: '/playlists'})}
     </div>
   </form>
 </dialog>
+${playerDialog()}
 ${DETAIL_SCRIPT}`,
     });
 }
