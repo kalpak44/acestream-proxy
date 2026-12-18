@@ -2,7 +2,6 @@ const express = require('express');
 const logger = require('../logger');
 const {requireAuth} = require('../services/auth');
 const {searchChannels, buildStreamUrl, SEARCH_CATEGORIES} = require('../services/acestream');
-const settings = require('../services/settings');
 const playlistsSvc = require('../services/playlists');
 const {rebuild} = require('../services/playlistBuilder');
 const xmltv = require('../services/xmltv');
@@ -64,10 +63,7 @@ router.get('/search', async (req, res) => {
 
     try {
         const {total, time, results} = await searchChannels({query, category, page, pageSize});
-        const s = settings.effective();
-        const flavors = [];
-        if (s.streamBaseTs) flavors.push({kind: 'ts', label: 'TS'});
-        if (s.streamBaseHls) flavors.push({kind: 'hls', label: 'HLS'});
+        const flavors = [{kind: 'ts', label: 'TS'}, {kind: 'hls', label: 'HLS'}];
         const enriched = results.map((r) => ({
             name: r.name || '',
             icons: r.icons || [],
@@ -83,7 +79,6 @@ router.get('/search', async (req, res) => {
             results: enriched,
             total,
             time,
-            hasAnyStreamBase: flavors.length > 0,
         }));
     } catch (err) {
         logger.error(`AceStream search failed: ${err.message}`);

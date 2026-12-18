@@ -27,8 +27,9 @@ live in the UI (`/settings`) and are stored in `data/settings.json`.
     - Signs the session cookie. Rotate to invalidate all active sessions.
 - `ACESTREAM_SEARCH_URL` (`http://localhost:6878/search`)
     - Default AceStream engine search endpoint. Override at runtime in `/settings`.
-- `ACESTREAM_STREAM_BASE` (`http://localhost:6878/ace/manifest.m3u8`)
-    - Default MPEG-TS base URL. Override at runtime in `/settings`.
+- `ACESTREAM_ENGINE_URL` (`http://localhost:6878`)
+    - The engine's address as players reach it. Playlist entries use its native
+      `/streams/ace/ih:<infohash>` route (`.m3u8` for HLS). Override at runtime in `/settings`.
 - `ACESTREAM_PAGE_SIZE` (`50`)
     - Default search page size. Override at runtime in `/settings`.
 - `PUBLIC_BASE_URL` (`http://localhost:{PORT}`)
@@ -79,7 +80,7 @@ docker run -d \
   -p 8000:8000 \
   -v acestream-data:/app/data \
   -e ACESTREAM_SEARCH_URL="http://acestream-engine:6878/search" \
-  -e ACESTREAM_STREAM_BASE="http://192.168.1.7:6879/ace/getstream" \
+  -e ACESTREAM_ENGINE_URL="http://192.168.1.7:6879" \
   -e PUBLIC_BASE_URL="http://192.168.1.7:8000" \
   -e AUTH_USERNAME="admin" \
   -e AUTH_PASSWORD="change-me" \

@@ -28,14 +28,20 @@ async function load() {
         if (err.code !== 'ENOENT') throw err;
         cache = {};
     }
+    // Stream URLs used to be full compat endpoints; only their host carries over.
+    const legacy = cache.streamBaseTs || cache.streamBaseHls;
+    if (!cache.engineUrl && legacy) {
+        try { cache.engineUrl = new URL(legacy).origin; } catch (_) { /* invalid, drop it */ }
+    }
+    delete cache.streamBaseTs;
+    delete cache.streamBaseHls;
 }
 
 function effective() {
     const c = cache || {};
     return {
         engineSearchUrl: (c.engineSearchUrl || '').trim() || config.SEARCH_URL,
-        streamBaseTs: (c.streamBaseTs || '').trim() || config.STREAM_BASE_URL,
-        streamBaseHls: (c.streamBaseHls || '').trim() || '',
+        engineUrl: ((c.engineUrl || '').trim() || config.ENGINE_URL).replace(/\/+$/, ''),
         publicBaseUrl: ((c.publicBaseUrl || '').trim() || config.PUBLIC_BASE_URL || '').replace(/\/+$/, ''),
         pageSize: Number.isInteger(c.pageSize) ? c.pageSize : config.PAGE_SIZE,
         xmltvUrls: Array.isArray(c.xmltvUrls) ? c.xmltvUrls : [],
@@ -46,8 +52,7 @@ function raw() {
     const c = cache || {};
     return {
         engineSearchUrl: c.engineSearchUrl || '',
-        streamBaseTs: c.streamBaseTs || '',
-        streamBaseHls: c.streamBaseHls || '',
+        engineUrl: c.engineUrl || '',
         publicBaseUrl: c.publicBaseUrl || '',
         pageSize: Number.isInteger(c.pageSize) ? c.pageSize : '',
         xmltvUrls: Array.isArray(c.xmltvUrls) ? c.xmltvUrls.join('\n') : '',
@@ -57,8 +62,7 @@ function raw() {
 function envDefaults() {
     return {
         engineSearchUrl: config.SEARCH_URL,
-        streamBaseTs: config.STREAM_BASE_URL,
-        streamBaseHls: '',
+        engineUrl: config.ENGINE_URL,
         publicBaseUrl: config.PUBLIC_BASE_URL || '',
         pageSize: config.PAGE_SIZE,
     };
@@ -75,7 +79,7 @@ function validateUrl(u) {
 async function update(patch = {}) {
     return withLock(async () => {
         const next = {...(cache || {})};
-        for (const k of ['engineSearchUrl', 'streamBaseTs', 'streamBaseHls', 'publicBaseUrl']) {
+        for (const k of ['engineSearchUrl', 'engineUrl', 'publicBaseUrl']) {
             if (patch[k] !== undefined) {
                 const v = String(patch[k] || '').trim();
                 if (v && !validateUrl(v)) throw fail('BAD_URL', `Invalid URL for ${k}.`);

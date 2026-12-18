@@ -4,6 +4,9 @@ FROM node:24-alpine
 LABEL org.opencontainers.image.source="https://github.com/kalpak44/acestream-proxy"
 LABEL org.opencontainers.image.description="Curated AceStream IPTV playlists with XMLTV EPG"
 
+# Browser playback transcodes interlaced broadcast video that browsers cannot decode.
+RUN apk add --no-cache ffmpeg
+
 WORKDIR /app
 
 # Reproduces the committed lockfile exactly; `npm install` would resolve afresh on every build.

@@ -36,6 +36,10 @@ const icons = {
     trash: svg('<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>'),
     refresh: svg('<path d="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 3v5h-5"/>'),
     check: svg('<path d="M20 6 9 17l-5-5"/>'),
+    play: svg('<path d="M7 4v16l13-8Z" fill="currentColor"/>'),
+    close: svg('<path d="M18 6 6 18M6 6l12 12"/>'),
+    undo: svg('<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>'),
+    stats: svg('<path d="M3 3v18h18M7 15l4-4 3 3 5-6"/>'),
 };
 
 // Runs before first paint, so a dark-theme visitor never sees a white flash.
@@ -62,15 +66,39 @@ const SHARED_SCRIPT = `<script>
       return;
     }
     var btn = e.target.closest('[data-copy]');
-    if (!btn || !navigator.clipboard) return;
-    navigator.clipboard.writeText(btn.getAttribute('data-copy')).then(function () {
-      var label = btn.querySelector('[data-copy-label]') || btn;
-      var orig = label.textContent;
-      label.textContent = 'Copied';
-      btn.classList.add('btn-soft');
-      setTimeout(function () { label.textContent = orig; btn.classList.remove('btn-soft'); }, 1200);
-    });
+    if (!btn) return;
+    copyText(btn.getAttribute('data-copy')).then(function () { flash(btn, true); }, function () { flash(btn, false); });
   });
+  // The UI is usually reached over plain HTTP on the LAN, where navigator.clipboard
+  // does not exist, so the selection-based copy is the fallback rather than an extra.
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    return new Promise(function (resolve, reject) {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (err) {}
+      ta.remove();
+      ok ? resolve() : reject();
+    });
+  }
+  function flash(btn, ok) {
+    var label = btn.querySelector('[data-copy-label]');
+    if (!btn.dataset.copyOrig) btn.dataset.copyOrig = label ? label.textContent : '';
+    clearTimeout(btn._copyTimer);
+    btn.classList.remove('is-copied', 'is-copy-failed');
+    void btn.offsetWidth;
+    btn.classList.add(ok ? 'is-copied' : 'is-copy-failed');
+    if (label) label.textContent = ok ? 'Copied' : 'Copy failed';
+    btn._copyTimer = setTimeout(function () {
+      btn.classList.remove('is-copied', 'is-copy-failed');
+      if (label) label.textContent = btn.dataset.copyOrig;
+    }, 1600);
+  }
   // Follows the OS until the visitor picks a theme themselves.
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function (e) {
     var stored = null;
@@ -106,7 +134,7 @@ function alertBlock(kind, message, role = 'status') {
 }
 
 function copyButton(text, {label = 'Copy', small = true} = {}) {
-    return `<button type="button" class="btn btn-secondary${small ? ' btn-sm' : ''}" data-copy="${escapeHtml(text)}" title="Copy ${escapeHtml(text)}">${icons.copy}<span data-copy-label>${escapeHtml(label)}</span></button>`;
+    return `<button type="button" class="btn btn-secondary btn-copy${small ? ' btn-sm' : ''}" data-copy="${escapeHtml(text)}" title="Copy ${escapeHtml(text)}"><span class="copy-icon">${icons.copy}</span><span class="copied-icon">${icons.check}</span><span data-copy-label aria-live="polite">${escapeHtml(label)}</span></button>`;
 }
 
 function urlRow(label, href, display) {
@@ -204,15 +232,9 @@ function parseFlash(flash) {
     const [kind] = String(flash).split(':');
     return {
         'created': 'Playlist created.',
-        'updated': 'Playlist settings saved.',
-        'stream-kind-saved': 'Stream format saved.',
         'category-added': 'Category added.',
-        'category-updated': 'Category updated.',
-        'category-removed': 'Category removed.',
         'channel-added': 'Channel added.',
-        'channel-removed': 'Channel removed.',
-        'channel-updated': 'Channel renamed.',
-        'availability-refreshed': 'Availability refreshed.',
+        'saved': 'Changes saved.',
     }[kind] || null;
 }
 
@@ -262,19 +284,76 @@ function playlistTile({playlist, baseUrl}) {
 </article>`;
 }
 
-function newPlaylistTile() {
+function newPlaylistTile({newId, baseUrl}) {
+    const id = escapeHtml(newId);
     return `
 <form method="post" action="/playlists" class="pl-tile pl-new">
   <span class="pl-new-icon">${icons.plus}</span>
   <label class="pl-new-field"><span class="sr-only">Name</span>
     <input class="input input-sm" name="name" placeholder="Name (optional)">
   </label>
+  <div class="pl-new-id" data-id-editor>
+    <span class="tiny faint">URL</span>
+    <span class="mono tiny pl-new-url"><span class="faint">${escapeHtml(baseUrl)}/</span><span class="pl-id-link" data-id-edit role="textbox" aria-label="Playlist ID" title="Click to choose your own ID" tabindex="0" spellcheck="false" autocapitalize="none">${id}</span><span class="faint">/playlist.m3u8</span></span>
+    <input type="hidden" name="id" value="${id}">
+  </div>
   <button class="btn btn-primary btn-sm">Create playlist</button>
-</form>`;
+</form>
+<script>
+(function () {
+  var form = document.currentScript.previousElementSibling;
+  var link = form.querySelector('[data-id-edit]');
+  var input = form.querySelector('input[name="id"]');
+  var valid = /^[a-z0-9]{4,64}$/;
+  var last = input.value;
+  function edit() {
+    if (link.isContentEditable) return;
+    link.contentEditable = 'plaintext-only';
+    link.focus();
+    var range = document.createRange();
+    range.selectNodeContents(link);
+    var sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+  function sync() {
+    var v = link.textContent.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 64);
+    // Only rewrite the text when it changed, so the caret is not thrown to the start.
+    if (v !== link.textContent) {
+      link.textContent = v;
+      var range = document.createRange();
+      range.selectNodeContents(link);
+      range.collapse(false);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    }
+    link.classList.toggle('is-invalid', !valid.test(v));
+    if (valid.test(v)) input.value = v;
+  }
+  function done(revert) {
+    if (revert || !valid.test(link.textContent)) link.textContent = revert ? last : input.value;
+    input.value = link.textContent;
+    last = input.value;
+    link.classList.remove('is-invalid');
+    link.contentEditable = 'false';
+  }
+  link.addEventListener('click', edit);
+  link.addEventListener('keydown', function (e) {
+    if (!link.isContentEditable) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); edit(); }
+      return;
+    }
+    if (e.key === 'Enter') { e.preventDefault(); done(false); link.blur(); }
+    if (e.key === 'Escape') { e.preventDefault(); done(true); link.blur(); }
+  });
+  link.addEventListener('input', sync);
+  link.addEventListener('blur', function () { if (link.isContentEditable) done(false); });
+})();
+</script>`;
 }
 
-function renderPlaylists({user, playlists = [], baseUrl, flash, error} = {}) {
-    const list = `<div class="pl-grid">${playlists.map((p) => playlistTile({playlist: p, baseUrl})).join('')}${newPlaylistTile()}</div>`;
+function renderPlaylists({user, playlists = [], baseUrl, newId, flash, error} = {}) {
+    const list = `<div class="pl-grid">${playlists.map((p) => playlistTile({playlist: p, baseUrl})).join('')}${newPlaylistTile({newId, baseUrl})}</div>`;
 
     return layout({
         title: 'AceStream — Playlists',
@@ -415,6 +494,7 @@ function renderResultCard({result, targetOptions, hasTargets, hasPinnedTarget, f
     ${availabilityMeter(it.availability)}
   </div>
   <div class="stream-actions">
+    ${it.infohash ? `<button type="button" class="btn btn-soft btn-sm" data-play="${escapeHtml(it.infohash)}" data-play-title="${escapeHtml(name)}">${icons.play}<span>Play</span></button>` : ''}
     ${bulkCheckbox}
     ${addToPlaylistForm({item: it, resultName: name, resultIcon: logo, targetOptions, form, hasTargets, hasPinnedTarget})}
     ${streamButtons}
@@ -435,7 +515,119 @@ function renderResultCard({result, targetOptions, hasTargets, hasPinnedTarget, f
 </article>`;
 }
 
-function renderSearch({user, form, target = null, categories, pageSizeOptions, results, total, time, error, flash, playlists = [], hasAnyStreamBase = true} = {}) {
+function playerDialog() {
+    return `
+<dialog id="player" class="player" aria-label="Player">
+  <div class="player-head">
+    <h3 class="truncate" data-player-title></h3>
+    <button type="button" class="btn btn-ghost btn-sm" data-stats-toggle aria-pressed="false" title="Show peers and transfer speeds">${icons.stats}<span>Stats</span></button>
+    <button type="button" class="btn btn-ghost btn-icon" data-player-close aria-label="Close player">${icons.close}</button>
+  </div>
+  <div class="player-stage">
+    <video controls playsinline autoplay></video>
+    <div class="player-status" data-player-status></div>
+  </div>
+  <dl class="player-stats" data-stats hidden>
+    <div><dt>Status</dt><dd data-stat="status">—</dd></div>
+    <div><dt>Peers</dt><dd data-stat="peers">—</dd></div>
+    <div><dt>Download</dt><dd data-stat="down">—</dd></div>
+    <div><dt>Upload</dt><dd data-stat="up">—</dd></div>
+    <div><dt>Downloaded</dt><dd data-stat="downloaded">—</dd></div>
+    <div><dt>Uploaded</dt><dd data-stat="uploaded">—</dd></div>
+  </dl>
+</dialog>
+<script>
+(function () {
+  var dialog = document.getElementById('player');
+  var video = dialog.querySelector('video');
+  var statusEl = dialog.querySelector('[data-player-status]');
+  var statsEl = dialog.querySelector('[data-stats]');
+  var toggle = dialog.querySelector('[data-stats-toggle]');
+  var poll = null;
+  var playing = '';
+  var STATUS = {prebuf: 'Buffering', dl: 'Downloading', check: 'Checking', wait: 'Waiting', idle: 'Idle', starting: 'Starting', direct: 'Direct source, no P2P'};
+
+  function status(text) {
+    statusEl.textContent = text || '';
+    statusEl.hidden = !text;
+  }
+  function bytes(n) {
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    return Math.round(n / 1024) + ' KB';
+  }
+  // The engine reports KiB/s; players think in bits.
+  function speed(kib) {
+    var mbit = kib * 8 * 1024 / 1e6;
+    return mbit >= 1 ? mbit.toFixed(1) + ' Mbit/s' : Math.round(mbit * 1000) + ' kbit/s';
+  }
+  function set(key, value) { statsEl.querySelector('[data-stat="' + key + '"]').textContent = value; }
+
+  function refresh() {
+    fetch('/api/play/stats?infohash=' + playing).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d.playing) { set('status', 'Stopped'); return; }
+      if (d.error) { set('status', 'Unavailable'); return; }
+      set('status', STATUS[d.status] || d.status || 'Looking for peers');
+      if (d.status === 'starting' || d.status === 'direct') return;
+      set('peers', d.peers);
+      set('down', speed(d.speedDown));
+      set('up', speed(d.speedUp));
+      set('downloaded', bytes(d.downloaded));
+      set('uploaded', bytes(d.uploaded));
+    }).catch(function () { set('status', 'Unavailable'); });
+  }
+  function showStats(on) {
+    statsEl.hidden = !on;
+    toggle.setAttribute('aria-pressed', String(on));
+    try { localStorage.setItem('playerStats', on ? '1' : ''); } catch (e) {}
+    clearInterval(poll);
+    poll = null;
+    if (on && dialog.open) { refresh(); poll = setInterval(refresh, 2000); }
+  }
+
+  function stop() {
+    clearInterval(poll);
+    poll = null;
+    video.removeAttribute('src');
+    video.load();
+  }
+
+  // Starting another channel replaces the source, and the server stops the previous one.
+  function play(infohash, title) {
+    stop();
+    playing = infohash;
+    dialog.querySelector('[data-player-title]').textContent = title;
+    statsEl.querySelectorAll('dd').forEach(function (dd) { dd.textContent = '—'; });
+    status('Connecting to peers…');
+    if (!dialog.open) dialog.showModal();
+    video.src = '/api/play/' + infohash;
+    var started = video.play();
+    if (started && started.catch) started.catch(function () {});
+    var stored = false;
+    try { stored = localStorage.getItem('playerStats') === '1'; } catch (e) {}
+    showStats(stored);
+  }
+
+  video.addEventListener('playing', function () { status(''); });
+  video.addEventListener('waiting', function () { if (video.src) status('Buffering…'); });
+  video.addEventListener('error', function () {
+    if (video.getAttribute('src')) status('The stream did not start. It may have no peers right now.');
+  });
+  toggle.addEventListener('click', function () { showStats(statsEl.hidden); });
+  // The close event is queued, so a Play clicked right after closing must not be undone.
+  dialog.addEventListener('close', function () { if (!dialog.open) stop(); });
+  dialog.addEventListener('click', function (e) {
+    if (e.target === dialog || e.target.closest('[data-player-close]')) dialog.close();
+  });
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-play]');
+    if (btn) play(btn.getAttribute('data-play'), btn.getAttribute('data-play-title'));
+  });
+})();
+</script>`;
+}
+
+function renderSearch({user, form, target = null, categories, pageSizeOptions, results, total, time, error, flash, playlists = []} = {}) {
     const categoryOptions = [
         `<option value="">All categories</option>`,
         ...categories.map((c) => `<option value="${escapeHtml(c.key)}"${form.category === c.key ? ' selected' : ''}>${escapeHtml(c.label)}</option>`),
@@ -520,7 +712,6 @@ ${header({user, active: '/search'})}
 <main class="page stack">
   ${alertBlock('ok', escapeHtml(flashMsg))}
   ${pinnedBanner}
-  ${hasAnyStreamBase ? '' : alertBlock('warn', 'No stream URL is configured. Set one in <a href="/settings">Settings</a> to copy or open streams.')}
   <section class="page-head">
     <div>
       <h1>Search channels</h1>
@@ -548,6 +739,7 @@ ${header({user, active: '/search'})}
   ${bulkForm}
   ${body}
 </main>
+${playerDialog()}
 <script>
   document.addEventListener('change', function (e) {
     if (!e.target.matches('[data-bulk-select-all]')) return;
@@ -573,33 +765,21 @@ function guideBadge(guide, configured) {
     return '';
 }
 
-function renderPlaylistDetail({user, playlist, baseUrl, lastBuiltAt, fileBytes, guideFor = () => null, guideConfigured = false, flash, error} = {}) {
+function channelLogo(ch) {
+    const initial = escapeHtml((ch.name.trim().charAt(0) || '?').toUpperCase());
+    return ch.icon
+        ? `<span class="ch-logo"><img src="${escapeHtml(ch.icon)}" alt="" loading="lazy" onerror="this.parentNode.textContent=${escapeHtml(JSON.stringify(initial))}"></span>`
+        : `<span class="ch-logo">${initial}</span>`;
+}
+
+function removeToggle(key, label) {
+    return `<button type="button" class="btn btn-danger btn-sm btn-icon" data-remove="${escapeHtml(key)}" title="Remove ${escapeHtml(label)}" aria-label="Remove ${escapeHtml(label)}" aria-pressed="false"><span class="rm-icon">${icons.trash}</span><span class="undo-icon">${icons.undo}</span></button>`;
+}
+
+function renderPlaylistDetail({user, playlist, baseUrl, lastBuiltAt, fileBytes, guideFor = () => null, guideConfigured = false, availability = {}, flash, error} = {}) {
     const idAttr = escapeHtml(playlist.id);
     const playlistUrl = `${baseUrl}/${playlist.id}/playlist.m3u8`;
     const epgUrl = `${baseUrl}/iptv/epg.xml`;
-
-    const buildStatus = lastBuiltAt
-        ? `Built ${escapeHtml(lastBuiltAt)} · ${escapeHtml(String(fileBytes))} bytes`
-        : 'Not built yet';
-
-    const categoryOptions = playlist.categories
-        .map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`)
-        .join('');
-
-    const categoriesSection = playlist.categories.length
-        ? `<ul class="rows">${playlist.categories.map((c) => `
-<li class="row">
-  <form method="post" action="/playlists/${idAttr}/categories/${escapeHtml(c.id)}/update" class="inline-form grow">
-    <input class="input input-sm" name="name" value="${escapeHtml(c.name)}" required aria-label="Category name">
-    <button class="btn btn-secondary btn-sm">Save</button>
-  </form>
-  <a href="/search?target=${idAttr}%3A${escapeHtml(c.id)}" class="btn btn-soft btn-sm">${icons.search}<span>Find channels</span></a>
-  <form method="post" action="/playlists/${idAttr}/categories/${escapeHtml(c.id)}/delete"
-        onsubmit="return confirm('Remove this category and all its channels?');">
-    <button class="btn btn-danger btn-sm btn-icon" title="Delete category" aria-label="Delete category">${icons.trash}</button>
-  </form>
-</li>`).join('')}</ul>`
-        : `<p class="small muted">No categories yet. Add one below.</p>`;
 
     const channelsByCategory = new Map(playlist.categories.map((c) => [c.id, []]));
     for (const ch of playlist.channels) {
@@ -607,130 +787,366 @@ function renderPlaylistDetail({user, playlist, baseUrl, lastBuiltAt, fileBytes, 
         channelsByCategory.get(ch.categoryId).push(ch);
     }
     const categoriesById = new Map(playlist.categories.map((c) => [c.id, c]));
+
+    const categoryRows = playlist.categories.map((c) => {
+        const count = (channelsByCategory.get(c.id) || []).length;
+        return `
+<li class="cat-row" data-row="cat:${escapeHtml(c.id)}" data-label="${escapeHtml(c.name)}" data-count="${count}">
+  <input class="input input-sm input-ghost" data-field="cat:${escapeHtml(c.id)}" data-orig="${escapeHtml(c.name)}" value="${escapeHtml(c.name)}" required aria-label="Category name">
+  <span class="tiny muted cat-count" title="${plural(count, 'channel', 'channels')}">${count}</span>
+  <a href="/search?target=${idAttr}%3A${escapeHtml(c.id)}" class="btn btn-ghost btn-sm btn-icon" title="Find channels for ${escapeHtml(c.name)}" aria-label="Find channels">${icons.search}</a>
+  ${removeToggle(`cat:${c.id}`, `category ${c.name}`)}
+</li>`;
+    }).join('');
+
     const channelGroups = [...channelsByCategory.entries()]
         .filter(([, list]) => list.length > 0)
         .map(([cid, list]) => {
             const catName = categoriesById.get(cid)?.name || '(unknown)';
             const rows = list.map((ch) => {
-                const bitrateText = ch.bitrate ? formatBitrate(ch.bitrate) : '—';
                 const guide = guideFor(ch.infohash);
                 const epgPlaceholder = guide && !ch.epgId ? guide.xmltvId : 'EPG ID';
+                const badge = guideBadge(guide, guideConfigured);
+                const pct = ch.availability === null || ch.availability === undefined ? null : Math.round(ch.availability * 100);
                 return `
-<div class="ch-row">
-  <form method="post" action="/playlists/${idAttr}/channels/${escapeHtml(ch.id)}/update" class="inline-form ch-name">
-    <input class="input input-sm" name="name" value="${escapeHtml(ch.name)}" required aria-label="Channel name">
-    ${guideConfigured || ch.epgId ? `<input class="input input-sm mono" name="epgId" value="${escapeHtml(ch.epgId)}" placeholder="${escapeHtml(epgPlaceholder)}" aria-label="XMLTV channel ID" title="XMLTV channel ID. Leave empty to match by name." autocapitalize="none" spellcheck="false">` : ''}
-    <button class="btn btn-secondary btn-sm">Save</button>
-  </form>
-  <div class="ch-info ch-hash">
-    <span class="mono tiny muted truncate" title="${escapeHtml(ch.infohash)}">${escapeHtml(ch.infohash)}</span>
-    ${guideBadge(guide, guideConfigured) ? `<span>${guideBadge(guide, guideConfigured)}</span>` : ''}
+<div class="ch-row" data-row="ch:${escapeHtml(ch.id)}" data-label="${escapeHtml(ch.name)}">
+  ${channelLogo(ch)}
+  <div class="ch-main">
+    <input class="input input-sm input-ghost ch-name" data-field="ch:${escapeHtml(ch.id)}:name" data-orig="${escapeHtml(ch.name)}" value="${escapeHtml(ch.name)}" required aria-label="Channel name">
+    <div class="ch-sub">
+      <span class="mono tiny faint truncate" title="${escapeHtml(ch.infohash)}">${escapeHtml(ch.infohash)}</span>
+      ${badge}
+    </div>
   </div>
-  <span class="ch-meta" title="Added ${escapeHtml(ch.addedAt)}"><span class="dot" style="background:${availabilityDot(ch.availability)}"></span>${escapeHtml(bitrateText)}</span>
-  <form method="post" action="/playlists/${idAttr}/channels/${escapeHtml(ch.id)}/delete" style="justify-self:end">
-    <button class="btn btn-danger btn-sm btn-icon" title="Remove channel" aria-label="Remove channel">${icons.trash}</button>
-  </form>
+  ${guideConfigured || ch.epgId ? `<input class="input input-sm input-ghost mono ch-epg" data-field="ch:${escapeHtml(ch.id)}:epgId" data-orig="${escapeHtml(ch.epgId)}" value="${escapeHtml(ch.epgId)}" placeholder="${escapeHtml(epgPlaceholder)}" aria-label="XMLTV channel ID" title="XMLTV channel ID. Leave empty to match by name." autocapitalize="none" spellcheck="false">` : '<span class="ch-epg-none"></span>'}
+  <span class="ch-meta" title="${pct === null ? 'Availability not measured yet' : `Availability ${pct}%`}"><span class="dot" style="background:${availabilityDot(ch.availability)}"></span>${ch.bitrate ? escapeHtml(formatBitrate(ch.bitrate)) : '—'}</span>
+  ${removeToggle(`ch:${ch.id}`, `channel ${ch.name}`)}
 </div>`;
             }).join('');
             return `
-<section class="group">
+<section class="group" data-group="cat:${escapeHtml(cid)}">
   <div class="group-head"><span class="section-title">${escapeHtml(catName)}</span><span class="tiny muted">${list.length}</span></div>
   ${rows}
 </section>`;
         }).join('');
 
-    const channelsSection = playlist.channels.length
-        ? `<div class="stack">${channelGroups}</div>`
-        : `<p class="small muted">No channels yet. ${playlist.categories.length ? 'Use Find channels on a category, or add one by infohash below.' : 'Create a category first.'}</p>`;
+    const categoryOptions = playlist.categories
+        .map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`)
+        .join('');
 
     const addChannelForm = playlist.categories.length
-        ? `<form method="post" action="/playlists/${idAttr}/channels" class="form-grid cols-4">
-  <label class="field">
-    <span class="label">Channel name</span>
-    <input class="input" name="name" required>
-  </label>
-  <label class="field">
-    <span class="label">Infohash</span>
-    <input class="input mono" name="infohash" required pattern="[0-9a-fA-F]{40}" title="40 hexadecimal characters" autocapitalize="none" spellcheck="false">
-  </label>
-  <label class="field">
-    <span class="label">Category</span>
-    <select class="select" name="categoryId" required>${categoryOptions}</select>
-  </label>
-  <button class="btn btn-primary">${icons.plus}<span>Add channel</span></button>
-</form>`
+        ? `<details class="card add-card">
+  <summary>${icons.plus}<span>Add a channel by infohash</span></summary>
+  <form method="post" action="/playlists/${idAttr}/channels" class="form-grid cols-4" data-immediate>
+    <label class="field">
+      <span class="label">Channel name</span>
+      <input class="input" name="name" required>
+    </label>
+    <label class="field">
+      <span class="label">Infohash</span>
+      <input class="input mono" name="infohash" required pattern="[0-9a-fA-F]{40}" title="40 hexadecimal characters" autocapitalize="none" spellcheck="false">
+    </label>
+    <label class="field">
+      <span class="label">Category</span>
+      <select class="select" name="categoryId" required>${categoryOptions}</select>
+    </label>
+    <button class="btn btn-primary">${icons.plus}<span>Add</span></button>
+  </form>
+</details>`
         : '';
+
+    const availabilityNote = availability.refreshedAt
+        ? `Availability updated <time data-ago="${escapeHtml(availability.refreshedAt)}">${escapeHtml(availability.refreshedAt)}</time>`
+        : `Availability updates every ${availability.everyMinutes || 15} minutes`;
 
     return layout({
         title: `AceStream — ${playlist.name}`,
         withNav: true,
         body: `
 ${header({user, active: '/playlists'})}
-<main class="page page-narrow stack" style="max-width:60rem">
+<main class="page stack detail">
   <nav class="crumbs"><a href="/playlists">Playlists</a><span>/</span>${escapeHtml(playlist.name)}</nav>
   ${alertBlock('ok', escapeHtml(parseFlash(flash)))}
   ${alertBlock('err', escapeHtml(error), 'alert')}
 
-  <section class="card stack">
-    <div class="spread">
-      <h1>${escapeHtml(playlist.name)}</h1>
-      <span class="tiny faint">${buildStatus}</span>
-    </div>
-    <div class="stack-sm">
-      ${urlRow('M3U', `/${playlist.id}/playlist.m3u8`, playlistUrl)}
-      ${urlRow('EPG', '/iptv/epg.xml', epgUrl)}
-    </div>
-    <hr>
-    <form method="post" action="/playlists/${idAttr}/update" class="form-grid cols-3">
-      <label class="field">
-        <span class="label">Name</span>
-        <input class="input" name="name" value="${escapeHtml(playlist.name)}" required>
-      </label>
-      <label class="field">
-        <span class="label">Private ID</span>
-        <input class="input mono" name="id" value="${idAttr}" pattern="[a-z0-9]{4,64}" required title="4–64 characters, a–z or 0–9" autocapitalize="none" spellcheck="false">
-      </label>
-      <button class="btn btn-secondary">Save</button>
-    </form>
-    <p class="tiny faint">Changing the ID changes the playlist URL; players using the old one stop working.</p>
-    <hr>
-    <form method="post" action="/playlists/${idAttr}/stream-kind" class="spread">
-      <div class="row">
-        <span class="label small muted" style="font-weight:550">Stream format</span>
-        <div class="segmented" role="radiogroup" aria-label="Stream format">
-          <label><input type="radio" name="streamKind" value="ts" ${playlist.streamKind !== 'hls' ? 'checked' : ''}>MPEG-TS</label>
-          <label><input type="radio" name="streamKind" value="hls" ${playlist.streamKind === 'hls' ? 'checked' : ''}>HLS</label>
+  <section class="detail-head">
+    <input class="title-input" data-field="name" data-orig="${escapeHtml(playlist.name)}" value="${escapeHtml(playlist.name)}" aria-label="Playlist name" title="Click to rename">
+    <p class="tiny faint">${lastBuiltAt ? `Built <time data-ago="${escapeHtml(lastBuiltAt)}">${escapeHtml(lastBuiltAt)}</time> · ${escapeHtml(String(fileBytes))} bytes` : 'Not built yet'} · ${availabilityNote}</p>
+  </section>
+
+  <div class="detail-grid">
+    <aside class="detail-side">
+      <section class="card stack">
+        <h2>Access</h2>
+        <div class="stack-sm">
+          ${urlRow('M3U', `/${playlist.id}/playlist.m3u8`, playlistUrl)}
+          ${urlRow('EPG', '/iptv/epg.xml', epgUrl)}
         </div>
+        <label class="field">
+          <span class="label">Private ID</span>
+          <input class="input input-sm mono" data-field="id" data-orig="${idAttr}" value="${idAttr}" pattern="[a-z0-9]{4,64}" required title="4–64 characters, a–z or 0–9" autocapitalize="none" spellcheck="false">
+          <span class="help">Changing it changes the URL; players using the old one stop working.</span>
+        </label>
+        <div class="field">
+          <span class="label">Stream format</span>
+          <div class="segmented" role="radiogroup" aria-label="Stream format" data-field="streamKind" data-orig="${playlist.streamKind === 'hls' ? 'hls' : 'ts'}">
+            <label><input type="radio" name="streamKind" value="ts" ${playlist.streamKind !== 'hls' ? 'checked' : ''}>MPEG-TS</label>
+            <label><input type="radio" name="streamKind" value="hls" ${playlist.streamKind === 'hls' ? 'checked' : ''}>HLS</label>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Categories</h2>
+          <span class="tiny muted">${playlist.categories.length}</span>
+        </div>
+        ${playlist.categories.length ? `<ul class="cat-list">${categoryRows}</ul>` : '<p class="small muted">No categories yet.</p>'}
+        <form method="post" action="/playlists/${idAttr}/categories" class="inline-form" style="margin-top:0.75rem" data-immediate>
+          <input class="input input-sm" name="name" placeholder="New category" required aria-label="New category name">
+          <button class="btn btn-secondary btn-sm">${icons.plus}<span>Add</span></button>
+        </form>
+      </section>
+    </aside>
+
+    <section class="detail-main stack">
+      <div class="spread">
+        <h2>Channels <span class="tiny muted" style="font-weight:400">${playlist.channels.length}</span></h2>
       </div>
-      <button class="btn btn-secondary btn-sm">Save format</button>
-    </form>
-  </section>
+      ${playlist.channels.length
+        ? `<div class="stack">${channelGroups}</div>`
+        : `<div class="empty">No channels yet. ${playlist.categories.length ? 'Use the search icon on a category, or add one by infohash below.' : 'Create a category first.'}</div>`}
+      ${addChannelForm}
+    </section>
+  </div>
+</main>
 
-  <section class="card">
-    <div class="card-head">
-      <h2>Categories</h2>
-      <span class="tiny muted">${playlist.categories.length}</span>
-    </div>
-    ${categoriesSection}
-    <form method="post" action="/playlists/${idAttr}/categories" class="inline-form" style="margin-top:1rem">
-      <input class="input" name="name" placeholder="New category" required aria-label="New category name">
-      <button class="btn btn-secondary">${icons.plus}<span>Add</span></button>
-    </form>
-  </section>
+<div class="savebar" data-savebar hidden>
+  <div class="savebar-inner">
+    <span class="small"><strong data-dirty-count>0</strong> unsaved <span data-dirty-noun>changes</span></span>
+    <span class="small savebar-error" data-invalid hidden>Fix the highlighted fields to save.</span>
+    <span class="grow"></span>
+    <button type="button" class="btn btn-ghost btn-sm" data-discard>Discard</button>
+    <button type="button" class="btn btn-primary btn-sm" data-review>Save changes</button>
+  </div>
+</div>
 
-  <section class="card stack">
-    <div class="card-head" style="margin-bottom:0">
-      <h2>Channels <span class="tiny muted" style="font-weight:400">${playlist.channels.length}</span></h2>
-      <form method="post" action="/playlists/${idAttr}/refresh-availability">
-        <button class="btn btn-ghost btn-sm">${icons.refresh}<span>Refresh availability</span></button>
-      </form>
+<dialog class="confirm" id="confirm-save" aria-labelledby="confirm-title">
+  <form method="post" action="/playlists/${idAttr}/save" class="stack">
+    <div>
+      <h3 id="confirm-title">Save <span data-confirm-count></span>?</h3>
+      <p class="small muted" style="margin-top:.25rem">The playlist is rebuilt as soon as they are saved.</p>
     </div>
-    ${channelsSection}
-    ${addChannelForm ? `<hr>${addChannelForm}` : ''}
-  </section>
-</main>`,
+    <ul class="change-list" data-change-list></ul>
+    <input type="hidden" name="changes">
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" class="btn btn-secondary btn-sm" data-cancel>Cancel</button>
+      <button class="btn btn-primary btn-sm" data-confirm>Save</button>
+    </div>
+  </form>
+</dialog>
+${DETAIL_SCRIPT}`,
     });
 }
+
+// Edits stay in the page until one confirmed save sends them all; the server applies
+// them in a single write.
+const DETAIL_SCRIPT = `<script>
+(function () {
+  var fields = [].slice.call(document.querySelectorAll('[data-field]'));
+  var removed = new Set();
+  var bar = document.querySelector('[data-savebar]');
+  var dialog = document.getElementById('confirm-save');
+  var saving = false;
+
+  function rowLabel(key) {
+    var row = document.querySelector('[data-row="' + key + '"]');
+    return row ? row.getAttribute('data-label') : key;
+  }
+  function value(el) {
+    if (el.matches('.segmented')) {
+      var checked = el.querySelector('input:checked');
+      return checked ? checked.value : '';
+    }
+    return el.value.trim();
+  }
+  function rowOf(el) { return el.closest('[data-row]'); }
+  function isRemoved(el) {
+    var row = rowOf(el);
+    if (!row) return false;
+    if (removed.has(row.getAttribute('data-row'))) return true;
+    var group = row.closest('[data-group]');
+    return Boolean(group && removed.has(group.getAttribute('data-group')));
+  }
+
+  function collect() {
+    var changes = {};
+    var list = [];
+    var invalid = false;
+    fields.forEach(function (el) {
+      var key = el.getAttribute('data-field');
+      var orig = el.getAttribute('data-orig');
+      var v = value(el);
+      var dirty = v !== orig && !isRemoved(el);
+      el.classList.toggle('is-dirty', dirty);
+      var bad = dirty && el.checkValidity && !el.checkValidity();
+      el.classList.toggle('is-invalid', Boolean(bad));
+      if (!dirty) return;
+      if (bad) invalid = true;
+      var parts = key.split(':');
+      if (key === 'name') { changes.name = v; list.push(['Rename playlist', orig, v]); }
+      else if (key === 'id') { changes.id = v; list.push(['Change private ID', orig, v]); }
+      else if (key === 'streamKind') { changes.streamKind = v; list.push(['Stream format', orig === 'hls' ? 'HLS' : 'MPEG-TS', v === 'hls' ? 'HLS' : 'MPEG-TS']); }
+      else if (parts[0] === 'cat') {
+        (changes.categories = changes.categories || {})[parts[1]] = v;
+        list.push(['Rename category', orig, v]);
+      } else if (parts[0] === 'ch') {
+        var chs = changes.channels = changes.channels || {};
+        (chs[parts[1]] = chs[parts[1]] || {})[parts[2]] = v;
+        list.push([parts[2] === 'name' ? 'Rename channel' : 'EPG ID for ' + rowLabel('ch:' + parts[1]), orig || 'by name', v || 'by name']);
+      }
+    });
+    removed.forEach(function (key) {
+      var parts = key.split(':');
+      if (parts[0] === 'cat') {
+        (changes.removedCategories = changes.removedCategories || []).push(parts[1]);
+        var row = document.querySelector('[data-row="' + key + '"]');
+        var n = Number(row && row.getAttribute('data-count')) || 0;
+        list.push(['Remove category', rowLabel(key) + (n ? ' and its ' + n + ' channel' + (n === 1 ? '' : 's') : ''), null, true]);
+      } else {
+        var chRow = document.querySelector('[data-row="' + key + '"]');
+        var group = chRow && chRow.closest('[data-group]');
+        if (group && removed.has(group.getAttribute('data-group'))) return;
+        (changes.removedChannels = changes.removedChannels || []).push(parts[1]);
+        list.push(['Remove channel', rowLabel(key), null, true]);
+      }
+    });
+    return {changes: changes, list: list, invalid: invalid};
+  }
+
+  function render() {
+    var state = collect();
+    var n = state.list.length;
+    bar.hidden = n === 0;
+    document.body.classList.toggle('has-savebar', n > 0);
+    bar.querySelector('[data-dirty-count]').textContent = n;
+    bar.querySelector('[data-dirty-noun]').textContent = n === 1 ? 'change' : 'changes';
+    bar.querySelector('[data-invalid]').hidden = !state.invalid;
+    bar.querySelector('[data-review]').disabled = state.invalid;
+    return state;
+  }
+
+  document.addEventListener('input', function (e) { if (e.target.closest('[data-field]')) render(); });
+  document.addEventListener('change', function (e) { if (e.target.closest('[data-field]')) render(); });
+  // Enter commits a field rather than leaving it, which is what a reader expects of an inline edit.
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && e.target.matches('input[data-field]')) { e.preventDefault(); e.target.blur(); }
+    if (e.key === 'Escape' && e.target.matches('input[data-field]')) { e.target.value = e.target.getAttribute('data-orig'); render(); e.target.blur(); }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); review(); }
+  });
+
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-remove]');
+    if (!btn) return;
+    var key = btn.getAttribute('data-remove');
+    var on = !removed.has(key);
+    on ? removed.add(key) : removed.delete(key);
+    btn.setAttribute('aria-pressed', String(on));
+    btn.title = (on ? 'Undo removing ' : 'Remove ') + rowLabel(key);
+    var row = document.querySelector('[data-row="' + key + '"]');
+    if (row) row.classList.toggle('is-removed', on);
+    var group = document.querySelector('[data-group="' + key + '"]');
+    if (group) group.classList.toggle('is-removed', on);
+    render();
+  });
+
+  function discard() {
+    fields.forEach(function (el) {
+      if (el.matches('.segmented')) {
+        var r = el.querySelector('input[value="' + el.getAttribute('data-orig') + '"]');
+        if (r) r.checked = true;
+      } else {
+        el.value = el.getAttribute('data-orig');
+      }
+    });
+    removed.clear();
+    document.querySelectorAll('.is-removed').forEach(function (el) { el.classList.remove('is-removed'); });
+    document.querySelectorAll('[data-remove]').forEach(function (b) { b.setAttribute('aria-pressed', 'false'); });
+    render();
+  }
+
+  function review() {
+    var state = render();
+    if (!state.list.length || state.invalid) return;
+    var ul = dialog.querySelector('[data-change-list]');
+    ul.textContent = '';
+    state.list.forEach(function (c) {
+      var li = document.createElement('li');
+      if (c[3]) li.className = 'is-danger';
+      var what = document.createElement('span');
+      what.className = 'change-what';
+      what.textContent = c[0];
+      li.appendChild(what);
+      var detail = document.createElement('span');
+      detail.className = 'change-detail';
+      if (c[2] === null) {
+        detail.textContent = c[1];
+      } else {
+        var from = document.createElement('s');
+        from.textContent = c[1];
+        var to = document.createElement('strong');
+        to.textContent = c[2];
+        detail.appendChild(from);
+        detail.appendChild(document.createTextNode(' → '));
+        detail.appendChild(to);
+      }
+      li.appendChild(detail);
+      ul.appendChild(li);
+    });
+    dialog.querySelector('[data-confirm-count]').textContent = state.list.length + (state.list.length === 1 ? ' change' : ' changes');
+    dialog.querySelector('input[name="changes"]').value = JSON.stringify(state.changes);
+    dialog.showModal();
+    dialog.querySelector('[data-confirm]').focus();
+  }
+
+  bar.querySelector('[data-review]').addEventListener('click', review);
+  bar.querySelector('[data-discard]').addEventListener('click', discard);
+  dialog.querySelector('[data-cancel]').addEventListener('click', function () { dialog.close(); });
+  dialog.addEventListener('click', function (e) { if (e.target === dialog) dialog.close(); });
+  dialog.querySelector('form').addEventListener('submit', function () {
+    saving = true;
+    dialog.querySelector('[data-confirm]').disabled = true;
+  });
+
+  // Adding a category or channel reloads the page, which would drop pending edits.
+  document.querySelectorAll('form[data-immediate]').forEach(function (f) {
+    f.addEventListener('submit', function (e) {
+      if (bar.hidden) return;
+      if (!confirm('You have unsaved changes. Discard them and continue?')) e.preventDefault();
+      else saving = true;
+    });
+  });
+  window.addEventListener('beforeunload', function (e) {
+    if (!saving && !bar.hidden) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  var units = [['day', 86400], ['hour', 3600], ['minute', 60]];
+  var rtf = window.Intl && Intl.RelativeTimeFormat ? new Intl.RelativeTimeFormat('en', {numeric: 'auto'}) : null;
+  function ago() {
+    document.querySelectorAll('time[data-ago]').forEach(function (t) {
+      var secs = (Date.parse(t.getAttribute('data-ago')) - Date.now()) / 1000;
+      t.title = new Date(t.getAttribute('data-ago')).toLocaleString();
+      if (!rtf || isNaN(secs)) return;
+      for (var i = 0; i < units.length; i++) {
+        if (Math.abs(secs) >= units[i][1]) { t.textContent = rtf.format(Math.round(secs / units[i][1]), units[i][0]); return; }
+      }
+      t.textContent = 'just now';
+    });
+  }
+  ago();
+  setInterval(ago, 30000);
+})();
+</script>`;
 
 function guideStatus(guide) {
     if (!guide || !guide.configured) return '';
@@ -801,22 +1217,15 @@ ${header({user, active: '/settings'})}
 
     <section class="card stack">
       <div>
-        <h2>Stream URLs</h2>
-        <p class="small muted" style="margin-top:.25rem">Written into each playlist entry as <code>{url}?infohash=…</code>. Each playlist picks MPEG-TS or HLS.</p>
+        <h2>Streams</h2>
+        <p class="small muted" style="margin-top:.25rem">The engine's address as players reach it. Playlist entries point at <code>{address}/streams/ace/ih:&lt;infohash&gt;</code>, with <code>.m3u8</code> added for HLS playlists.</p>
       </div>
       ${field({
-        name: 'streamBaseTs',
-        label: 'MPEG-TS',
-        placeholder: defaults.streamBaseTs,
-        value: raw.streamBaseTs || defaults.streamBaseTs,
-        help: `Default <code>${escapeHtml(defaults.streamBaseTs)}</code>, usually <code>http://&lt;host&gt;:6879/ace/getstream</code>`,
-    })}
-      ${field({
-        name: 'streamBaseHls',
-        label: 'HLS (optional)',
-        placeholder: 'http://192.168.1.7:6879/ace/manifest.m3u8',
-        value: raw.streamBaseHls,
-        help: `In use: <code>${escapeHtml(effective.streamBaseHls || 'none')}</code>`,
+        name: 'engineUrl',
+        label: 'Engine address',
+        placeholder: defaults.engineUrl,
+        value: raw.engineUrl || defaults.engineUrl,
+        help: `Default <code>${escapeHtml(defaults.engineUrl)}</code>, usually <code>http://&lt;host&gt;:6879</code>`,
     })}
     </section>
 

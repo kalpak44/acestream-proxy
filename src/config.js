@@ -1,5 +1,6 @@
 const SEARCH_URL = process.env.ACESTREAM_SEARCH_URL || 'http://localhost:6878/search';
-const STREAM_BASE_URL = process.env.ACESTREAM_STREAM_BASE || 'http://localhost:6878/ace/manifest.m3u8';
+// The engine's address as players reach it, which is not the one this app uses to search.
+const ENGINE_URL = (process.env.ACESTREAM_ENGINE_URL || 'http://localhost:6878').replace(/\/+$/, '');
 const PAGE_SIZE = Number.parseInt(process.env.ACESTREAM_PAGE_SIZE || '50', 10);
 const PORT = process.env.PORT || 8000;
 const DATA_DIR = process.env.DATA_DIR || 'data';
@@ -28,7 +29,7 @@ function assertAuthConfig() {
 
 module.exports = {
     SEARCH_URL,
-    STREAM_BASE_URL,
+    ENGINE_URL,
     PAGE_SIZE,
     PORT,
     DATA_DIR,

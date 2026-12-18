@@ -1,4 +1,7 @@
+const path = require('node:path');
 const axios = require('axios');
+const fs = require('fs-extra');
+const config = require('../config');
 const settings = require('./settings');
 
 const SEARCH_CATEGORIES = [
@@ -23,22 +26,68 @@ const SEARCH_CATEGORIES = [
 
 const STREAM_KINDS = new Set(['ts', 'hls']);
 
-function normalizeKind(kind) {
-    return STREAM_KINDS.has(kind) ? kind : 'ts';
-}
-
-function baseForKind(kind) {
-    const s = settings.effective();
-    const k = normalizeKind(kind);
-    if (k === 'hls') return s.streamBaseHls || s.streamBaseTs;
-    return s.streamBaseTs;
-}
-
+// The engine's native route. `ih:` selects a swarm by infohash; a bare hex id would be
+// read as a content id.
 function buildStreamUrl(infohash, {kind = 'ts'} = {}) {
-    const base = baseForKind(kind);
+    const base = settings.effective().engineUrl;
     if (!base) return '';
-    const sep = base.includes('?') ? '&' : '?';
-    return `${base}${sep}infohash=${infohash}`;
+    return `${base}/streams/ace/ih:${infohash}${kind === 'hls' ? '.m3u8' : ''}`;
+}
+
+// The engine refuses a search started within a second of the last one, and any failed
+// search shuts every search out for 30 seconds. Every call goes through this gate, which
+// spaces the starts and lets a person's search go ahead of background catalogue paging.
+const SEARCH_GAP_MS = 1100;
+const COOLDOWN_MS = 31 * 1000;
+let lastStart = 0;
+let coolUntil = 0;
+const waiting = [];
+let pumping = false;
+
+function engineSearch(params, {background = false} = {}) {
+    return new Promise((resolve, reject) => {
+        const job = {params, resolve, reject, background};
+        const firstBackground = waiting.findIndex((j) => j.background);
+        if (background || firstBackground === -1) waiting.push(job);
+        else waiting.splice(firstBackground, 0, job);
+        pump();
+    });
+}
+
+async function pump() {
+    if (pumping) return;
+    pumping = true;
+    try {
+        while (waiting.length) {
+            const wait = Math.max(lastStart + SEARCH_GAP_MS, coolUntil) - Date.now();
+            if (wait > 0) await sleep(wait);
+            const job = waiting.shift();
+            lastStart = Date.now();
+            axios.get(settings.effective().engineSearchUrl, {params: job.params, timeout: 15000})
+                .then(job.resolve, (err) => {
+                    const status = err.response && err.response.status;
+                    // The engine answers 429 both for a start that came too soon and for its
+                    // 30-second cooldown. One quick retry tells the two apart.
+                    if (status === 429 && !job.retried) {
+                        job.retried = true;
+                        coolUntil = Math.max(coolUntil, Date.now() + SEARCH_GAP_MS);
+                        waiting.unshift(job);
+                        pump();
+                        return;
+                    }
+                    // A failed search starts the cooldown; waiting it out here keeps the next
+                    // request from being refused too.
+                    if (status === 429 || status >= 500 || status === 400) coolUntil = Date.now() + COOLDOWN_MS;
+                    job.reject(err);
+                });
+        }
+    } finally {
+        pumping = false;
+    }
+}
+
+function cooldownSeconds() {
+    return Math.max(0, Math.ceil((coolUntil - Date.now()) / 1000));
 }
 
 async function searchChannels({query = '', category = '', page = 0, pageSize} = {}) {
@@ -47,7 +96,17 @@ async function searchChannels({query = '', category = '', page = 0, pageSize} = 
     const params = {page, page_size: ps};
     if (query) params.query = query;
     if (category) params.category = category;
-    const response = await axios.get(s.engineSearchUrl, {params, timeout: 15000});
+    let response;
+    try {
+        response = await engineSearch(params);
+    } catch (err) {
+        if (err.response && err.response.status === 429) {
+            const e = new Error(`The engine is pausing searches after a failed one. Try again in ${cooldownSeconds() || 30} seconds.`);
+            e.code = 'RATE_LIMITED';
+            throw e;
+        }
+        throw err;
+    }
     const result = (response.data && response.data.result) || {};
     return {
         total: Number.isFinite(result.total) ? result.total : (result.results || []).length,
@@ -59,22 +118,21 @@ async function searchChannels({query = '', category = '', page = 0, pageSize} = 
 // The engine caps page_size at 200 and rejects a page holding more than 200 streams, so
 // the catalogue is read in pages, halving the size when a page is refused as too large.
 const EPG_MAX_GROUPS = 1500;
-const EPG_FIRST_PAGE_SIZE = 200;
+// 200 groups can exceed the engine's 200-item page cap, and that failure costs a cooldown.
+const EPG_FIRST_PAGE_SIZE = 100;
 const EPG_MIN_PAGE_SIZE = 25;
-// The engine refuses searches started less than a second apart.
-const EPG_REQUEST_GAP_MS = 1100;
-// Every rebuild and EPG request reads this index, and a burst of identical searches trips
-// the engine's 30-second failure cooldown.
-const EPG_CACHE_MS = 5 * 60 * 1000;
+const EPG_PAGE_RETRIES = 2;
+// Wider than the engine's one-second start gap, so a person's search fits between pages.
+const EPG_REQUEST_GAP_MS = 2500;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function fetchCatalogue() {
-    const s = settings.effective();
     const groups = [];
     let pageSize = EPG_FIRST_PAGE_SIZE;
     let total = Infinity;
     let first = true;
+    let retries = 0;
 
     while (groups.length < Math.min(total, EPG_MAX_GROUPS)) {
         if (!first) await sleep(EPG_REQUEST_GAP_MS);
@@ -83,14 +141,17 @@ async function fetchCatalogue() {
         const page = groups.length / pageSize;
         let response;
         try {
-            response = await axios.get(s.engineSearchUrl, {
-                params: {page, page_size: pageSize},
-                timeout: 15000,
-            });
+            response = await engineSearch({page, page_size: pageSize}, {background: true});
+            retries = 0;
         } catch (err) {
             const status = err.response && err.response.status;
             if ((status === 400 || status === 502) && pageSize / 2 >= EPG_MIN_PAGE_SIZE) {
                 pageSize /= 2;
+                continue;
+            }
+            // The gate holds the retry until the engine's cooldown has passed.
+            if ((status === 429 || status === 502 || status === 503) && retries < EPG_PAGE_RETRIES) {
+                retries += 1;
                 continue;
             }
             // Rate limiting or an outage midway still leaves a usable partial index.
@@ -106,28 +167,39 @@ async function fetchCatalogue() {
     return groups.slice(0, EPG_MAX_GROUPS);
 }
 
-let epgCache = null;
+// The catalogue is read only by the background availability job. Reading it costs the
+// engine a minute of search starts and, when a page fails upstream, a 30-second search
+// cooldown for everyone, so requests and rebuilds use the last snapshot instead.
+let epgIndex = null;
 let epgInFlight = null;
 
-async function fetchEpgIndex({fresh = false} = {}) {
-    if (!fresh && epgCache && Date.now() - epgCache.at < EPG_CACHE_MS) return epgCache.index;
-    // Concurrent callers share one fetch rather than each paging the catalogue.
+function snapshotPath() {
+    return path.join(config.DATA_DIR, 'catalogue-index.json');
+}
+
+function cachedEpgIndex() {
+    if (!epgIndex) {
+        try {
+            epgIndex = new Map(fs.readJsonSync(snapshotPath()));
+        } catch (_) {
+            epgIndex = new Map();
+        }
+    }
+    return epgIndex;
+}
+
+function refreshEpgIndex() {
+    // Concurrent callers share one read rather than each paging the catalogue.
     if (!epgInFlight) {
         epgInFlight = fetchCatalogue()
-            .then((results) => {
-                const index = buildEpgIndex(results);
-                epgCache = {at: Date.now(), index};
-                return index;
+            .then(async (results) => {
+                epgIndex = buildEpgIndex(results);
+                await fs.outputJson(snapshotPath(), [...epgIndex]);
+                return epgIndex;
             })
             .finally(() => { epgInFlight = null; });
     }
-    try {
-        return await epgInFlight;
-    } catch (err) {
-        // A stale index beats an empty EPG while the engine is briefly unreachable.
-        if (epgCache && !fresh) return epgCache.index;
-        throw err;
-    }
+    return epgInFlight;
 }
 
 function buildEpgIndex(results) {
@@ -151,7 +223,8 @@ function buildEpgIndex(results) {
 
 module.exports = {
     searchChannels,
-    fetchEpgIndex,
+    cachedEpgIndex,
+    refreshEpgIndex,
     buildStreamUrl,
     SEARCH_CATEGORIES,
     STREAM_KINDS,

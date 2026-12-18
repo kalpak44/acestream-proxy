@@ -23,10 +23,10 @@ router.get('/settings', (req, res) => {
 });
 
 router.post('/settings', async (req, res) => {
-    const {engineSearchUrl, streamBaseTs, streamBaseHls, publicBaseUrl, pageSize, xmltvUrls} = req.body || {};
+    const {engineSearchUrl, engineUrl, publicBaseUrl, pageSize, xmltvUrls} = req.body || {};
     try {
         const before = settings.effective().xmltvUrls.join('\n');
-        await settings.update({engineSearchUrl, streamBaseTs, streamBaseHls, publicBaseUrl, pageSize, xmltvUrls});
+        await settings.update({engineSearchUrl, engineUrl, publicBaseUrl, pageSize, xmltvUrls});
         // Downloading a guide can take minutes, so it runs after the redirect.
         if (settings.effective().xmltvUrls.join('\n') !== before) xmltv.refresh().catch(() => {});
         logger.info(`Settings updated by "${req.session.user}".`);

@@ -13,6 +13,7 @@ const settings = require('./services/settings');
 const playlists = require('./services/playlists');
 const {rebuild} = require('./services/playlistBuilder');
 const xmltv = require('./services/xmltv');
+const availability = require('./services/availability');
 
 async function rebuildPlaylistsAtStartup() {
     const all = await playlists.list();
@@ -44,6 +45,7 @@ async function start() {
     });
     // Each refresh rewrites every playlist's EPG with the new guide.
     xmltv.start({rebuildAll: rebuildPlaylistsAtStartup});
+    availability.start();
 }
 
 start();

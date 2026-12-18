@@ -4,7 +4,7 @@ const config = require('../config');
 const logger = require('../logger');
 const playlists = require('./playlists');
 const settings = require('./settings');
-const {buildStreamUrl, fetchEpgIndex} = require('./acestream');
+const {buildStreamUrl, cachedEpgIndex} = require('./acestream');
 const {buildEpgFile, buildCombinedEpgFile, removeEpgFile, epgFilePath} = require('./epgBuilder');
 
 const rebuildLocks = new Map();
@@ -61,8 +61,7 @@ async function buildPlaylistFile(playlist) {
     const {content, skipped} = renderPlaylist(playlist);
     await fs.writeFile(tmp, content);
     await fs.move(tmp, target, {overwrite: true});
-    let epgIndex = new Map();
-    try { epgIndex = await fetchEpgIndex(); } catch (_) {}
+    const epgIndex = cachedEpgIndex();
     const epg = await buildEpgFile(playlist, epgIndex);
     const allPlaylists = await playlists.list();
     const combinedEpg = await buildCombinedEpgFile(allPlaylists, epgIndex);

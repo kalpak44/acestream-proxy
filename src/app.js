@@ -12,8 +12,9 @@ const apiRoutes = require('./routes/api');
 const app = express();
 if (TRUST_PROXY) app.set('trust proxy', 1);
 
-// A page of bulk channel selections includes channel names and infohashes.
-app.use(express.urlencoded({extended: false, limit: '32kb'}));
+// The largest bodies are a page of bulk channel selections and a detail-page save that
+// renames every channel of a large playlist.
+app.use(express.urlencoded({extended: false, limit: '256kb'}));
 app.use(sessionMiddleware());
 
 app.use('/', publicPlaylistRoutes);

@@ -97,12 +97,17 @@ async function get(id) {
     return playlists.find((p) => p.id === id) || null;
 }
 
-async function create({name} = {}) {
+async function create({name, id: wanted} = {}) {
     return withLock(async () => {
         const data = await readAll();
         const existing = new Set(data.playlists.map((p) => p.id));
         let id;
-        for (let i = 0; i < MAX_GEN_ATTEMPTS; i++) {
+        if (wanted) {
+            if (!isValidId(wanted)) throw fail('BAD_ID', 'ID must be 4–64 chars of a–z or 0–9.');
+            if (existing.has(wanted)) throw fail('DUP_ID', 'That ID is already in use.');
+            id = wanted;
+        }
+        for (let i = 0; !id && i < MAX_GEN_ATTEMPTS; i++) {
             const candidate = generateId();
             if (!existing.has(candidate)) { id = candidate; break; }
         }
@@ -119,26 +124,6 @@ async function create({name} = {}) {
     });
 }
 
-async function update(oldId, {id: newId, name} = {}) {
-    return withLock(async () => {
-        const data = await readAll();
-        const idx = data.playlists.findIndex((p) => p.id === oldId);
-        if (idx === -1) throw fail('NOT_FOUND', 'Playlist not found.');
-
-        if (newId !== undefined && newId !== oldId) {
-            if (!isValidId(newId)) throw fail('BAD_ID', 'ID must be 4–64 chars of a–z or 0–9.');
-            if (data.playlists.some((p) => p.id === newId)) throw fail('DUP_ID', 'That ID is already in use.');
-            data.playlists[idx].id = newId;
-        }
-        if (name !== undefined) {
-            const trimmed = name.trim();
-            data.playlists[idx].name = trimmed || `Playlist ${data.playlists[idx].id.slice(0, 6)}`;
-        }
-        await writeAll(data);
-        return data.playlists[idx];
-    });
-}
-
 async function remove(id) {
     return withLock(async () => {
         const data = await readAll();
@@ -147,18 +132,6 @@ async function remove(id) {
         if (data.playlists.length === before) return false;
         await writeAll(data);
         return true;
-    });
-}
-
-async function setStreamKind(id, {streamKind}) {
-    return withLock(async () => {
-        const data = await readAll();
-        const p = data.playlists.find((x) => x.id === id);
-        if (!p) throw fail('NOT_FOUND', 'Playlist not found.');
-        if (!VALID_STREAM_KINDS.has(streamKind)) throw fail('BAD_STREAM_KIND', 'Stream kind must be "ts" or "hls".');
-        p.streamKind = streamKind;
-        await writeAll(data);
-        return p;
     });
 }
 
@@ -183,38 +156,6 @@ async function addCategory(id, {name}) {
         p.categories.push(category);
         await writeAll(data);
         return category;
-    });
-}
-
-async function renameCategory(id, categoryId, {name}) {
-    return withLock(async () => {
-        const data = await readAll();
-        const p = data.playlists.find((x) => x.id === id);
-        if (!p) throw fail('NOT_FOUND', 'Playlist not found.');
-        const cat = p.categories.find((c) => c.id === categoryId);
-        if (!cat) throw fail('NOT_FOUND', 'Category not found.');
-        const trimmed = (name || '').trim();
-        if (!trimmed) throw fail('BAD_NAME', 'Category name is required.');
-        if (p.categories.some((c) => c.id !== categoryId && c.name.toLowerCase() === trimmed.toLowerCase())) {
-            throw fail('DUP_NAME', 'A category with that name already exists.');
-        }
-        cat.name = trimmed;
-        await writeAll(data);
-        return cat;
-    });
-}
-
-async function removeCategory(id, categoryId) {
-    return withLock(async () => {
-        const data = await readAll();
-        const p = data.playlists.find((x) => x.id === id);
-        if (!p) throw fail('NOT_FOUND', 'Playlist not found.');
-        const before = p.categories.length;
-        p.categories = p.categories.filter((c) => c.id !== categoryId);
-        if (p.categories.length === before) return false;
-        p.channels = p.channels.filter((c) => c.categoryId !== categoryId);
-        await writeAll(data);
-        return true;
     });
 }
 
@@ -339,53 +280,89 @@ async function refreshChannelStats(id, channelIndex) {
     });
 }
 
-async function renameChannel(id, channelId, {name, epgId}) {
+// Applies every pending edit from the detail page in one write: all of it is checked
+// before anything changes, so a rejected value never leaves the playlist half-saved.
+async function applyChanges(id, changes = {}) {
     return withLock(async () => {
         const data = await readAll();
         const p = data.playlists.find((x) => x.id === id);
         if (!p) throw fail('NOT_FOUND', 'Playlist not found.');
-        const ch = p.channels.find((c) => c.id === channelId);
-        if (!ch) throw fail('NOT_FOUND', 'Channel not found.');
-        const trimmed = (name || '').trim();
-        if (!trimmed) throw fail('BAD_NAME', 'Channel name is required.');
-        ch.name = trimmed;
-        if (epgId !== undefined) {
-            const id_ = String(epgId || '').trim();
-            if (id_.length > 200) throw fail('BAD_NAME', 'EPG ID is too long.');
-            ch.epgId = id_;
-        }
-        await writeAll(data);
-        return ch;
-    });
-}
 
-async function removeChannel(id, channelId) {
-    return withLock(async () => {
-        const data = await readAll();
-        const p = data.playlists.find((x) => x.id === id);
-        if (!p) throw fail('NOT_FOUND', 'Playlist not found.');
-        const before = p.channels.length;
-        p.channels = p.channels.filter((c) => c.id !== channelId);
-        if (p.channels.length === before) return false;
+        const removedCats = new Set(changes.removedCategories || []);
+        const removedChs = new Set(changes.removedChannels || []);
+        for (const cid of removedCats) {
+            if (!p.categories.some((c) => c.id === cid)) throw fail('NOT_FOUND', 'Category not found.');
+        }
+        for (const chid of removedChs) {
+            if (!p.channels.some((c) => c.id === chid)) throw fail('NOT_FOUND', 'Channel not found.');
+        }
+
+        if (changes.id !== undefined && changes.id !== p.id) {
+            if (!isValidId(changes.id)) throw fail('BAD_ID', 'ID must be 4–64 chars of a–z or 0–9.');
+            if (data.playlists.some((x) => x.id === changes.id)) throw fail('DUP_ID', 'That ID is already in use.');
+        }
+        if (changes.streamKind !== undefined && !VALID_STREAM_KINDS.has(changes.streamKind)) {
+            throw fail('BAD_STREAM_KIND', 'Stream kind must be "ts" or "hls".');
+        }
+
+        const catNames = new Map(p.categories.filter((c) => !removedCats.has(c.id)).map((c) => [c.id, c.name]));
+        for (const [cid, name] of Object.entries(changes.categories || {})) {
+            if (removedCats.has(cid)) continue;
+            if (!catNames.has(cid)) throw fail('NOT_FOUND', 'Category not found.');
+            const trimmed = String(name || '').trim();
+            if (!trimmed) throw fail('BAD_NAME', 'Category name is required.');
+            catNames.set(cid, trimmed);
+        }
+        const seen = new Set();
+        for (const name of catNames.values()) {
+            const key = name.toLowerCase();
+            if (seen.has(key)) throw fail('DUP_NAME', `Two categories would be named "${name}".`);
+            seen.add(key);
+        }
+
+        const channelEdits = [];
+        for (const [chid, edit] of Object.entries(changes.channels || {})) {
+            if (removedChs.has(chid)) continue;
+            const ch = p.channels.find((c) => c.id === chid);
+            if (!ch) throw fail('NOT_FOUND', 'Channel not found.');
+            const next = {};
+            if (edit.name !== undefined) {
+                next.name = String(edit.name || '').trim();
+                if (!next.name) throw fail('BAD_NAME', 'Channel name is required.');
+            }
+            if (edit.epgId !== undefined) {
+                next.epgId = String(edit.epgId || '').trim();
+                if (next.epgId.length > 200) throw fail('BAD_NAME', 'EPG ID is too long.');
+            }
+            channelEdits.push([ch, next]);
+        }
+
+        if (changes.name !== undefined) {
+            const trimmed = String(changes.name || '').trim();
+            p.name = trimmed || `Playlist ${(changes.id || p.id).slice(0, 6)}`;
+        }
+        if (changes.id !== undefined) p.id = changes.id;
+        if (changes.streamKind !== undefined) p.streamKind = changes.streamKind;
+        for (const c of p.categories) c.name = catNames.get(c.id) ?? c.name;
+        for (const [ch, next] of channelEdits) Object.assign(ch, next);
+        p.categories = p.categories.filter((c) => !removedCats.has(c.id));
+        p.channels = p.channels.filter((c) => !removedChs.has(c.id) && !removedCats.has(c.categoryId));
+
         await writeAll(data);
-        return true;
+        return p;
     });
 }
 
 module.exports = {
+    applyChanges,
+    generateId,
     list,
     get,
     create,
-    update,
     remove,
-    setStreamKind,
     addCategory,
-    renameCategory,
-    removeCategory,
     addChannel,
     addChannels,
     refreshChannelStats,
-    renameChannel,
-    removeChannel,
     isValidId,
 };
