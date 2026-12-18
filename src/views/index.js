@@ -38,6 +38,7 @@ const icons = {
     check: svg('<path d="M20 6 9 17l-5-5"/>'),
     play: svg('<path d="M7 4v16l13-8Z" fill="currentColor"/>'),
     close: svg('<path d="M18 6 6 18M6 6l12 12"/>'),
+    pencil: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>'),
     undo: svg('<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>'),
     stats: svg('<path d="M3 3v18h18M7 15l4-4 3 3 5-6"/>'),
 };
@@ -720,7 +721,8 @@ ${header({user, active: '/search'})}
       <p class="muted small">Search the engine's channel catalogue. Leave the name empty and pick a category to browse.</p>
     </div>
   </section>
-  <form method="get" action="/search" class="card form-grid search">
+  <div class="search-progress" aria-hidden="true"></div>
+  <form method="get" action="/search" class="card form-grid search" data-search-form>
     <label class="field">
       <span class="label">Channel</span>
       <input class="input" type="search" name="q" value="${escapeHtml(form.query)}" placeholder="e.g. discovery, cnn, дом кино" enterkeyhint="search">
@@ -735,14 +737,38 @@ ${header({user, active: '/search'})}
     </label>
     <input type="hidden" name="page" value="0">
     ${hasPinnedTarget ? `<input type="hidden" name="target" value="${escapeHtml(pinnedTargetValue)}">` : ''}
-    <button class="btn btn-primary">${icons.search}<span>Search</span></button>
+    <button class="btn btn-primary" data-search-submit><span class="spinner" aria-hidden="true"></span>${icons.search}<span data-search-label>Search</span></button>
   </form>
+  <div role="status" class="searching-note" data-searching-note hidden><span class="spinner" aria-hidden="true"></span>Searching the catalogue…</div>
+  <div class="search-results">
   ${alertBlock('err', escapeHtml(error), 'alert')}
   ${bulkForm}
   ${body}
+  </div>
 </main>
 ${playerDialog()}
 <script>
+  // A search is a full page load that can wait on the engine's rate limit, so the page
+  // shows that it is working rather than looking stuck.
+  (function () {
+    var form = document.querySelector('[data-search-form]');
+    var label = form.querySelector('[data-search-label]');
+    var button = form.querySelector('[data-search-submit]');
+    var note = document.querySelector('[data-searching-note]');
+    function busy(on) {
+      document.body.classList.toggle('is-searching', on);
+      button.disabled = on;
+      label.textContent = on ? 'Searching…' : 'Search';
+      note.hidden = !on;
+    }
+    form.addEventListener('submit', function () { busy(true); });
+    document.addEventListener('click', function (e) {
+      var link = e.target.closest('.pager a');
+      if (link && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) busy(true);
+    });
+    // Back/forward can restore the page as it was when it left, still marked busy.
+    window.addEventListener('pageshow', function () { busy(false); });
+  })();
   document.addEventListener('change', function (e) {
     if (!e.target.matches('[data-bulk-select-all]')) return;
     document.querySelectorAll('[data-bulk-channel]').forEach(function (c) { c.checked = e.target.checked; });
@@ -794,8 +820,10 @@ function renderPlaylistDetail({user, playlist, baseUrl, lastBuiltAt, fileBytes, 
         const count = (channelsByCategory.get(c.id) || []).length;
         return `
 <li class="cat-row" data-row="cat:${escapeHtml(c.id)}" data-label="${escapeHtml(c.name)}" data-count="${count}">
-  <input class="input input-sm input-ghost" data-field="cat:${escapeHtml(c.id)}" data-orig="${escapeHtml(c.name)}" value="${escapeHtml(c.name)}" required aria-label="Category name">
+  <button type="button" class="cat-name" data-cat-filter="cat:${escapeHtml(c.id)}" aria-pressed="false" title="Show only ${escapeHtml(c.name)}">${escapeHtml(c.name)}</button>
+  <input class="input input-sm cat-input" data-field="cat:${escapeHtml(c.id)}" data-orig="${escapeHtml(c.name)}" value="${escapeHtml(c.name)}" required aria-label="Category name" hidden>
   <span class="tiny muted cat-count" title="${plural(count, 'channel', 'channels')}">${count}</span>
+  <button type="button" class="btn btn-ghost btn-sm btn-icon" data-cat-rename title="Rename ${escapeHtml(c.name)}" aria-label="Rename category">${icons.pencil}</button>
   <a href="/search?target=${idAttr}%3A${escapeHtml(c.id)}" class="btn btn-ghost btn-sm btn-icon" title="Find channels for ${escapeHtml(c.name)}" aria-label="Find channels">${icons.search}</a>
   ${removeToggle(`cat:${c.id}`, `category ${c.name}`)}
 </li>`;
@@ -874,7 +902,7 @@ ${header({user, active: '/playlists'})}
 
   <section class="detail-head">
     <input class="title-input" data-field="name" data-orig="${escapeHtml(playlist.name)}" value="${escapeHtml(playlist.name)}" aria-label="Playlist name" title="Click to rename">
-    <p class="tiny faint">${lastBuiltAt ? `Built <time data-ago="${escapeHtml(lastBuiltAt)}">${escapeHtml(lastBuiltAt)}</time> · ${escapeHtml(String(fileBytes))} bytes` : 'Not built yet'} · ${availabilityNote}</p>
+    <p class="tiny faint">${plural(playlist.channels.length, 'channel', 'channels')} · ${lastBuiltAt ? `Built <time data-ago="${escapeHtml(lastBuiltAt)}">${escapeHtml(lastBuiltAt)}</time> · ${escapeHtml(String(fileBytes))} bytes` : 'Not built yet'} · ${availabilityNote}</p>
   </section>
 
   <div class="detail-grid">
@@ -902,7 +930,8 @@ ${header({user, active: '/playlists'})}
       <section class="card">
         <div class="card-head">
           <h2>Categories</h2>
-          <span class="tiny muted">${playlist.categories.length}</span>
+          <button type="button" class="btn btn-ghost btn-sm" data-cat-all hidden>Show all</button>
+          <span class="tiny muted" data-cat-total>${playlist.categories.length}</span>
         </div>
         ${playlist.categories.length ? `<ul class="cat-list">${categoryRows}</ul>` : '<p class="small muted">No categories yet.</p>'}
         <form method="post" action="/playlists/${idAttr}/categories" class="inline-form" style="margin-top:0.75rem" data-immediate>
@@ -913,11 +942,8 @@ ${header({user, active: '/playlists'})}
     </aside>
 
     <section class="detail-main stack">
-      <div class="spread">
-        <h2>Channels <span class="tiny muted" style="font-weight:400">${playlist.channels.length}</span></h2>
-      </div>
       ${playlist.channels.length
-        ? `<div class="stack">${channelGroups}</div>`
+        ? `<div class="stack">${channelGroups}<div class="empty" data-filter-empty hidden></div></div>`
         : `<div class="empty">No channels yet. ${playlist.categories.length ? 'Use the search icon on a category, or add one by infohash below.' : 'Create a category first.'}</div>`}
       ${addChannelForm}
     </section>
@@ -1074,6 +1100,10 @@ const DETAIL_SCRIPT = `<script>
       }
     });
     removed.clear();
+    document.querySelectorAll('.cat-name').forEach(function (n) {
+      n.textContent = n.closest('.cat-row').querySelector('.cat-input').value;
+      n.classList.remove('is-dirty');
+    });
     document.querySelectorAll('.is-removed').forEach(function (el) { el.classList.remove('is-removed'); });
     document.querySelectorAll('[data-remove]').forEach(function (b) { b.setAttribute('aria-pressed', 'false'); });
     render();
@@ -1133,6 +1163,67 @@ const DETAIL_SCRIPT = `<script>
   window.addEventListener('beforeunload', function (e) {
     if (!saving && !bar.hidden) { e.preventDefault(); e.returnValue = ''; }
   });
+
+  // Clicking a category shows only its channels; the choice lives in the URL hash so a
+  // reload or a Save keeps it.
+  var allBtn = document.querySelector('[data-cat-all]');
+  var total = document.querySelector('[data-cat-total]');
+  var emptyNote = document.querySelector('[data-filter-empty]');
+  function filter(key) {
+    var groups = document.querySelectorAll('[data-group]');
+    var found = false;
+    groups.forEach(function (g) {
+      var show = !key || g.getAttribute('data-group') === key;
+      g.hidden = !show;
+      if (show) found = true;
+    });
+    document.querySelectorAll('[data-cat-filter]').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-cat-filter') === key));
+    });
+    allBtn.hidden = !key;
+    total.hidden = Boolean(key);
+    if (emptyNote) {
+      emptyNote.hidden = !key || found;
+      if (key && !found) emptyNote.textContent = 'No channels in ' + rowLabel(key) + ' yet. Use its search button to find some.';
+    }
+    var hash = key ? '#' + key : '';
+    if (location.hash !== hash) history.replaceState(null, '', location.pathname + location.search + hash);
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-cat-filter]');
+    if (b) {
+      var key = b.getAttribute('data-cat-filter');
+      filter(b.getAttribute('aria-pressed') === 'true' ? '' : key);
+      if (window.matchMedia('(max-width: 999px)').matches) {
+        var target = document.querySelector('.detail-main');
+        if (target) target.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+    }
+    if (e.target.closest('[data-cat-all]')) filter('');
+    var rename = e.target.closest('[data-cat-rename]');
+    if (rename) {
+      var row = rename.closest('.cat-row');
+      var input = row.querySelector('.cat-input');
+      row.querySelector('.cat-name').hidden = true;
+      input.hidden = false;
+      input.focus();
+      input.select();
+    }
+  });
+  // Leaving the field turns it back into the name, showing the pending value.
+  document.addEventListener('focusout', function (e) {
+    if (!e.target.matches('.cat-input')) return;
+    var row = e.target.closest('.cat-row');
+    var name = row.querySelector('.cat-name');
+    if (!e.target.value.trim()) e.target.value = e.target.getAttribute('data-orig');
+    name.textContent = e.target.value.trim();
+    name.classList.toggle('is-dirty', e.target.value.trim() !== e.target.getAttribute('data-orig'));
+    e.target.hidden = true;
+    name.hidden = false;
+    render();
+  });
+  var initial = decodeURIComponent(location.hash.slice(1));
+  if (initial && document.querySelector('[data-cat-filter="' + initial + '"]')) filter(initial);
 
   var units = [['day', 86400], ['hour', 3600], ['minute', 60]];
   var rtf = window.Intl && Intl.RelativeTimeFormat ? new Intl.RelativeTimeFormat('en', {numeric: 'auto'}) : null;
