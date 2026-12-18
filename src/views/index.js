@@ -216,35 +216,65 @@ function parseFlash(flash) {
     }[kind] || null;
 }
 
-function playlistCard({playlist, baseUrl}) {
+// A stable hue per playlist, so each tile keeps its colour across renames and reloads.
+function hueFor(id) {
+    let h = 0;
+    for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) % 360;
+    return h;
+}
+
+function tileCover(playlist) {
+    const logos = [...new Set(playlist.channels.map((c) => c.icon).filter(Boolean))].slice(0, 4);
+    const initial = escapeHtml((playlist.name.trim().charAt(0) || '?').toUpperCase());
+    // A logo that fails to load falls back to the tile's own colour rather than a broken image.
+    const art = logos.length
+        ? `<div class="pl-mosaic n${logos.length}">${logos.map((src) => `<span><img src="${escapeHtml(src)}" alt="" loading="lazy" onerror="this.remove()"></span>`).join('')}</div>`
+        : `<span class="pl-initial">${initial}</span>`;
+    return `<div class="pl-cover" style="--h:${hueFor(playlist.id)}">
+  ${art}
+  <span class="pl-kind">${playlist.streamKind === 'hls' ? 'HLS' : 'MPEG-TS'}</span>
+</div>`;
+}
+
+function playlistTile({playlist, baseUrl}) {
     const idAttr = escapeHtml(playlist.id);
     const url = `${baseUrl}/${playlist.id}/playlist.m3u8`;
-    const catCount = (playlist.categories || []).length;
+    const cats = playlist.categories || [];
     const chCount = (playlist.channels || []).length;
+    const shown = cats.slice(0, 3).map((c) => `<span class="chip">${escapeHtml(c.name)}</span>`).join('');
+    const more = cats.length > 3 ? `<span class="chip">+${cats.length - 3}</span>` : '';
     return `
-<div class="card pl-card">
-  <div class="pl-icon">${icons.list}</div>
-  <div class="grow stack-sm">
-    <div>
-      <h3 class="truncate"><a href="/playlists/${idAttr}" style="color:inherit">${escapeHtml(playlist.name)}</a></h3>
-      <p class="muted small">${plural(catCount, 'category', 'categories')} · ${plural(chCount, 'channel', 'channels')}</p>
-    </div>
-    ${urlRow('', `/${playlist.id}/playlist.m3u8`, url)}
+<article class="pl-tile">
+  ${tileCover(playlist)}
+  <div class="pl-body">
+    <h3 class="truncate"><a href="/playlists/${idAttr}" class="pl-link">${escapeHtml(playlist.name)}</a></h3>
+    <p class="muted small">${plural(chCount, 'channel', 'channels')} · ${plural(cats.length, 'category', 'categories')}</p>
+    ${cats.length ? `<div class="pl-chips">${shown}${more}</div>` : ''}
   </div>
-  <div class="row pl-actions">
-    <a href="/playlists/${idAttr}" class="btn btn-primary btn-sm">Open</a>
+  <div class="pl-foot">
+    ${copyButton(url, {label: 'Copy URL'})}
+    <span class="grow"></span>
     <form method="post" action="/playlists/${idAttr}/delete"
           onsubmit="return confirm('Delete this playlist? Its URL will stop working.');">
       <button class="btn btn-danger btn-sm btn-icon" title="Delete playlist" aria-label="Delete playlist">${icons.trash}</button>
     </form>
   </div>
-</div>`;
+</article>`;
+}
+
+function newPlaylistTile() {
+    return `
+<form method="post" action="/playlists" class="pl-tile pl-new">
+  <span class="pl-new-icon">${icons.plus}</span>
+  <label class="pl-new-field"><span class="sr-only">Name</span>
+    <input class="input input-sm" name="name" placeholder="Name (optional)">
+  </label>
+  <button class="btn btn-primary btn-sm">Create playlist</button>
+</form>`;
 }
 
 function renderPlaylists({user, playlists = [], baseUrl, flash, error} = {}) {
-    const list = playlists.length
-        ? `<div class="list">${playlists.map((p) => playlistCard({playlist: p, baseUrl})).join('')}</div>`
-        : `<div class="empty">No playlists yet. Create your first one above.</div>`;
+    const list = `<div class="pl-grid">${playlists.map((p) => playlistTile({playlist: p, baseUrl})).join('')}${newPlaylistTile()}</div>`;
 
     return layout({
         title: 'AceStream — Playlists',
@@ -259,13 +289,8 @@ ${header({user, active: '/playlists'})}
       <h1>Playlists</h1>
       <p class="muted small">Each playlist has a private URL. Anyone with the link can load it, so treat it like a password.</p>
     </div>
+    ${playlists.length ? `<span class="small muted">${plural(playlists.length, 'playlist', 'playlists')}</span>` : ''}
   </section>
-  <form method="post" action="/playlists" class="card inline-form">
-    <label class="grow"><span class="sr-only">Name</span>
-      <input class="input" name="name" placeholder="New playlist name (optional)">
-    </label>
-    <button class="btn btn-primary">${icons.plus}<span>Create</span></button>
-  </form>
   ${list}
 </main>`,
     });

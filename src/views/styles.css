@@ -230,14 +230,63 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width
 .meter-track { width: 72px; height: 6px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
 .meter-fill { height: 100%; border-radius: 99px; }
 
-/* --- Playlist list --- */
+/* --- Playlist tiles --- */
 .list { display: grid; gap: 0.75rem; }
-.pl-card { display: flex; align-items: center; gap: 1rem; }
-.pl-icon {
-  width: 44px; height: 44px; border-radius: 10px; flex: none;
-  background: var(--accent-soft); color: var(--accent-text); display: grid; place-items: center;
+.pl-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(15.5rem, 1fr)); }
+.pl-tile {
+  position: relative; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  transition: transform .18s, box-shadow .18s, border-color .18s;
 }
-.pl-icon svg { width: 22px; height: 22px; }
+.pl-tile:hover, .pl-tile:focus-within {
+  transform: translateY(-2px); border-color: var(--border-strong);
+  box-shadow: 0 10px 28px -12px rgb(0 0 0 / 0.25);
+}
+.pl-cover {
+  position: relative; aspect-ratio: 16 / 9; display: grid; place-items: center;
+  background:
+    radial-gradient(120% 90% at 0% 0%, hsl(var(--h) 85% 68% / .95), transparent 60%),
+    linear-gradient(135deg, hsl(var(--h) 70% 52%), hsl(calc(var(--h) + 50) 65% 38%));
+}
+[data-theme="dark"] .pl-cover { filter: saturate(.85) brightness(.82); }
+.pl-initial { font-size: 3rem; font-weight: 700; color: rgb(255 255 255 / .92); text-shadow: 0 2px 12px rgb(0 0 0 / .2); }
+.pl-mosaic {
+  display: grid; gap: 6px; height: 74%; aspect-ratio: 1;
+  grid-template-columns: repeat(2, 1fr); grid-template-rows: repeat(2, 1fr);
+}
+.pl-mosaic.n1 { height: 54%; grid-template-columns: 1fr; grid-template-rows: 1fr; }
+.pl-mosaic.n2 { height: 44%; aspect-ratio: 2; grid-template-rows: 1fr; }
+.pl-mosaic.n3 > :first-child { grid-row: span 2; }
+.pl-mosaic span {
+  min-width: 0; min-height: 0; border-radius: 10px; display: grid; place-items: center; padding: 14%;
+  background: rgb(255 255 255 / .88); box-shadow: 0 2px 8px rgb(0 0 0 / .15);
+}
+.pl-mosaic img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.pl-kind {
+  position: absolute; top: 0.6rem; right: 0.6rem; padding: 0.15rem 0.5rem; border-radius: 999px;
+  font-size: 0.68rem; font-weight: 650; letter-spacing: 0.04em; color: #fff;
+  background: rgb(0 0 0 / .32); backdrop-filter: blur(6px);
+}
+.pl-body { padding: 0.9rem 1rem 0.4rem; display: grid; align-content: start; gap: 0.25rem; flex: 1; }
+.pl-link { color: inherit; }
+.pl-link:hover { text-decoration: none; }
+/* The title link covers the whole tile; the footer's controls sit above it. */
+.pl-link::after { content: ""; position: absolute; inset: 0; }
+.pl-link:focus-visible { outline: none; }
+.pl-tile:has(.pl-link:focus-visible) { box-shadow: var(--focus); }
+.pl-chips { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.35rem; }
+.pl-foot { position: relative; z-index: 1; display: flex; align-items: center; gap: 0.4rem; padding: 0.5rem 0.75rem 0.75rem 1rem; }
+.pl-new {
+  align-items: center; justify-content: center; gap: 0.75rem; padding: 1.5rem 1.25rem; min-height: 16rem;
+  background: transparent; border: 1.5px dashed var(--border-strong);
+}
+.pl-new:hover, .pl-new:focus-within { border-color: var(--accent); box-shadow: none; }
+.pl-new-icon {
+  width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent-text);
+}
+.pl-new-icon svg { width: 22px; height: 22px; }
+.pl-new-field { width: 100%; }
 .url-row {
   display: flex; align-items: center; gap: 0.4rem; min-width: 0;
   background: var(--surface-2); border-radius: var(--radius-sm); padding: 0.25rem 0.25rem 0.25rem 0.65rem;
@@ -245,9 +294,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width
 .url-row a { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8rem; }
 .url-label { font-size: 0.7rem; font-weight: 650; color: var(--faint); letter-spacing: 0.05em; }
 @media (max-width: 720px) {
-  .pl-card { flex-wrap: wrap; }
-  .pl-card .pl-actions { width: 100%; }
-  .pl-card .pl-actions .btn-primary { flex: 1; }
+  .pl-new { min-height: 0; }
 }
 
 /* --- Rows inside cards (categories, channels) --- */
