@@ -14,7 +14,8 @@ const FFMPEG_ARGS = (input) => [
     '-hide_banner', '-loglevel', 'error',
     '-fflags', '+genpts+discardcorrupt',
     // Gives up on a channel whose swarm stops sending, rather than holding a transcode open.
-    '-rw_timeout', '30000000',
+    // It must outlast the engine's startup reserve, which sends nothing while it fills.
+    '-rw_timeout', '75000000',
     '-i', input,
     '-map', '0:v:0', '-map', '0:a:0?',
     '-vf', 'yadif=0,scale=-2:min(720\\,ih)',
