@@ -100,10 +100,16 @@ async function searchChannels({query = '', category = '', page = 0, pageSize} = 
     try {
         response = await engineSearch(params);
     } catch (err) {
-        if (err.response && err.response.status === 429) {
+        const status = err.response && err.response.status;
+        if (status === 429) {
             const e = new Error(`The engine is pausing searches after a failed one. Try again in ${cooldownSeconds() || 30} seconds.`);
             e.code = 'RATE_LIMITED';
             throw e;
+        }
+        if (status >= 500) {
+            // The engine passes on its upstream search service failing; nothing here can fix it.
+            const reason = (err.response.data && err.response.data.error) || `status ${status}`;
+            throw new Error(`The engine's search service failed (${reason}). Try again in about 30 seconds.`);
         }
         throw err;
     }

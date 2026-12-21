@@ -103,6 +103,18 @@ router.get('/search', async (req, res) => {
     }
 });
 
+// The page adds in place when it can, because a redirect re-runs the search and a
+// failure upstream then hides the results right after a successful add.
+function wantsJson(req) {
+    return String(req.get('accept') || '').includes('application/json');
+}
+
+async function categoryName(playlistId, categoryId) {
+    const p = await playlistsSvc.get(playlistId);
+    const c = p && p.categories.find((x) => x.id === categoryId);
+    return c ? c.name : '';
+}
+
 router.post('/search/add-channel', async (req, res) => {
     const {target, name, infohash, icon, bitrate} = req.body || {};
     const [playlistId, categoryId] = String(target || '').split(':');
@@ -118,20 +130,24 @@ router.post('/search/add-channel', async (req, res) => {
         return `/search?${merged.toString()}`;
     }
 
-    if (!playlistId || !categoryId) return res.redirect(backWith({error: 'Pick a playlist and category.'}));
+    const fail = (status, message) => (wantsJson(req)
+        ? res.status(status).json({ok: false, error: message})
+        : res.redirect(backWith({error: message})));
+    if (!playlistId || !categoryId) return fail(400, 'Pick a playlist and category.');
 
     try {
         await playlistsSvc.addChannel(playlistId, {name, infohash, icon, categoryId, bitrate});
         try { await rebuild(playlistId); } catch (e) { logger.warn(`Rebuild after add-from-search failed: ${e.message}`); }
         xmltv.scheduleRefresh();
         logger.info(`Channel "${name}" added to ${playlistId}/${categoryId} from search by "${req.session.user}".`);
+        if (wantsJson(req)) return res.json({ok: true, categoryName: await categoryName(playlistId, categoryId)});
         return res.redirect(backWith({flash: `added:${playlistId}`}));
     } catch (err) {
         if (['BAD_NAME', 'BAD_INFOHASH', 'BAD_CATEGORY', 'DUP_CHANNEL', 'NOT_FOUND'].includes(err.code)) {
-            return res.redirect(backWith({error: err.message}));
+            return fail(400, err.message);
         }
         logger.error(`Add from search failed: ${err.message}`);
-        return res.redirect(backWith({error: 'Failed to add channel.'}));
+        return fail(500, 'Failed to add channel.');
     }
 });
 
@@ -148,7 +164,10 @@ router.post('/search/add-channels', async (req, res) => {
         for (const [k, v] of Object.entries(extra)) merged.set(k, v);
         return `/search?${merged.toString()}`;
     };
-    if (!playlistId || !categoryId) return res.redirect(backWith({error: 'Pick a playlist and category.'}));
+    const fail = (status, message) => (wantsJson(req)
+        ? res.status(status).json({ok: false, error: message})
+        : res.redirect(backWith({error: message})));
+    if (!playlistId || !categoryId) return fail(400, 'Pick a playlist and category.');
 
     const rawChannels = Array.isArray(req.body.channels)
         ? req.body.channels
@@ -157,7 +176,7 @@ router.post('/search/add-channels', async (req, res) => {
     try {
         channels = rawChannels.map((item) => JSON.parse(item));
     } catch (_) {
-        return res.redirect(backWith({error: 'Invalid channel selection.'}));
+        return fail(400, 'Invalid channel selection.');
     }
     try {
         const result = await playlistsSvc.addChannels(playlistId, {channels, categoryId});
@@ -166,13 +185,16 @@ router.post('/search/add-channels', async (req, res) => {
             xmltv.scheduleRefresh();
         }
         logger.info(`Added ${result.added} channel(s) to ${playlistId}/${categoryId} from search by "${req.session.user}"; skipped ${result.skipped} duplicates.`);
+        if (wantsJson(req)) {
+            return res.json({ok: true, added: result.added, skipped: result.skipped, categoryName: await categoryName(playlistId, categoryId)});
+        }
         return res.redirect(backWith({flash: `bulk-added:${result.added}:${result.skipped}`}));
     } catch (err) {
         if (['BAD_NAME', 'BAD_INFOHASH', 'BAD_CATEGORY', 'NO_CHANNELS', 'NOT_FOUND'].includes(err.code)) {
-            return res.redirect(backWith({error: err.message}));
+            return fail(400, err.message);
         }
         logger.error(`Bulk add from search failed: ${err.message}`);
-        return res.redirect(backWith({error: 'Failed to add selected channels.'}));
+        return fail(500, 'Failed to add selected channels.');
     }
 });
 

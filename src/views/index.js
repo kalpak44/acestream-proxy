@@ -769,6 +769,70 @@ ${playerDialog()}
     // Back/forward can restore the page as it was when it left, still marked busy.
     window.addEventListener('pageshow', function () { busy(false); });
   })();
+
+  // Adding in place keeps the results on screen; a redirect would search again.
+  (function () {
+    var toast = document.createElement('div');
+    toast.className = 'toast';
+    toast.setAttribute('role', 'status');
+    toast.hidden = true;
+    document.body.appendChild(toast);
+    var timer = null;
+    function say(text, ok) {
+      toast.textContent = text;
+      toast.className = 'toast ' + (ok ? 'toast-ok' : 'toast-err');
+      toast.hidden = false;
+      clearTimeout(timer);
+      timer = setTimeout(function () { toast.hidden = true; }, ok ? 2500 : 6000);
+    }
+    function markAdded(stream, categoryName) {
+      if (!stream) return;
+      var addForm = stream.querySelector('.add-form');
+      if (addForm) {
+        var badge = document.createElement('span');
+        badge.className = 'badge badge-ok';
+        badge.textContent = '✓ Added' + (categoryName ? ' to ' + categoryName : '');
+        addForm.replaceWith(badge);
+      }
+      var check = stream.querySelector('[data-bulk-channel]');
+      if (check) check.closest('label').remove();
+      stream.classList.add('is-added');
+    }
+    function post(form) {
+      return fetch(form.action, {
+        method: 'POST',
+        headers: {'Accept': 'application/json'},
+        body: new URLSearchParams(new FormData(form)),
+      }).then(function (r) {
+        return r.json().catch(function () { return {ok: false, error: 'Unexpected response (' + r.status + ')'}; });
+      });
+    }
+    document.addEventListener('submit', function (e) {
+      var form = e.target;
+      var single = form.matches('.add-form');
+      if (!single && form.id !== 'bulk-add-form') return;
+      e.preventDefault();
+      var buttons = form.querySelectorAll('button');
+      buttons.forEach(function (b) { b.disabled = true; });
+      var picked = single ? [] : [].slice.call(document.querySelectorAll('[data-bulk-channel]:checked'));
+      post(form).then(function (d) {
+        if (!d.ok) { say(d.error || 'Could not add the channel.', false); return; }
+        if (single) {
+          markAdded(form.closest('.stream'), d.categoryName);
+          say('Added to ' + d.categoryName + '.', true);
+        } else {
+          picked.forEach(function (c) { markAdded(c.closest('.stream'), d.categoryName); });
+          var all = document.querySelector('[data-bulk-select-all]');
+          if (all) all.checked = false;
+          say('Added ' + d.added + ' to ' + d.categoryName + (d.skipped ? '; ' + d.skipped + ' already there.' : '.'), true);
+        }
+      }).catch(function () {
+        say('Could not reach the server.', false);
+      }).finally(function () {
+        buttons.forEach(function (b) { b.disabled = false; });
+      });
+    });
+  })();
   document.addEventListener('change', function (e) {
     if (!e.target.matches('[data-bulk-select-all]')) return;
     document.querySelectorAll('[data-bulk-channel]').forEach(function (c) { c.checked = e.target.checked; });

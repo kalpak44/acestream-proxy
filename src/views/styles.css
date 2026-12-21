@@ -529,6 +529,17 @@ body.has-savebar { padding-bottom: 5.5rem; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes progress-slide { from { left: -40%; } to { left: 100%; } }
 
+.toast {
+  position: fixed; left: 50%; bottom: 1.25rem; transform: translateX(-50%); z-index: 50;
+  max-width: calc(100vw - 2rem); padding: 0.6rem 1rem; border-radius: 999px; font-size: 0.88rem;
+  box-shadow: 0 10px 28px -10px rgb(0 0 0 / .4); animation: savebar-in .2s ease-out;
+}
+.toast[hidden] { display: none; }
+.toast-ok { background: var(--ok-soft); color: var(--ok); border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent); }
+.toast-err { background: var(--danger-soft); color: var(--danger); border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent); }
+@media (max-width: 720px) { .toast { bottom: calc(80px + env(safe-area-inset-bottom)); } }
+.stream.is-added { box-shadow: inset 3px 0 0 var(--ok); }
+
 .bulkbar {
   position: sticky; top: 64px; z-index: 10;
   display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap;
